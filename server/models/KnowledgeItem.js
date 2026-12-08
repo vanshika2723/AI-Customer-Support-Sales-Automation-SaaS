@@ -39,6 +39,26 @@ const knowledgeItemSchema = new mongoose.Schema(
   }
 );
 
+// Workspace-wise active knowledge retrieval
+knowledgeItemSchema.index({
+  workspaceId: 1,
+  active: 1,
+  updatedAt: -1,
+});
+
+// Workspace-wise source type filtering
+knowledgeItemSchema.index({
+  workspaceId: 1,
+  sourceType: 1,
+  active: 1,
+});
+
+// Workspace knowledge listing by creation date
+knowledgeItemSchema.index({
+  workspaceId: 1,
+  createdAt: -1,
+});
+
 const KnowledgeItem = mongoose.model(
   "KnowledgeItem",
   knowledgeItemSchema

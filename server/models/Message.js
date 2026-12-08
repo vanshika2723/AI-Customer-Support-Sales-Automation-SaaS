@@ -57,10 +57,24 @@ const messageSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+// Conversation-wise chronological message retrieval
+messageSchema.index({
+  conversationId: 1,
+  createdAt: 1,
+});
+
+// Workspace-wise message retrieval
 messageSchema.index({
   workspaceId: 1,
   conversationId: 1,
   createdAt: 1,
+});
+
+// Unread messages filtering
+messageSchema.index({
+  workspaceId: 1,
+  isRead: 1,
+  createdAt: -1,
 });
 
 const Message = mongoose.model("Message", messageSchema);

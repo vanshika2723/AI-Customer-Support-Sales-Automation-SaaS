@@ -11,12 +11,15 @@ import {
   LogOut,
   Menu,
   X,
+  Building2,
 } from "lucide-react";
 import { useState } from "react";
 import { useAuth } from "../context/AuthContext";
 
 const navigation = [
   { name: "Dashboard", path: "/dashboard", icon: LayoutDashboard },
+  { name: "Workspaces", path: "/workspace", icon: Building2 },
+  { name: "Team Members", path: "/team-members", icon: Users },
   { name: "Inbox", path: "/inbox", icon: MessageSquare },
   { name: "Knowledge Base", path: "/knowledge", icon: BookOpen },
   { name: "Leads", path: "/leads", icon: Users },
@@ -46,7 +49,7 @@ const DashboardLayout = () => {
 
         <button
           onClick={() => setMobileOpen(false)}
-          className="lg:hidden text-slate-400"
+          className="text-slate-400 lg:hidden"
           aria-label="Close sidebar"
         >
           <X size={22} />

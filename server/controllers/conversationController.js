@@ -1,19 +1,83 @@
 
+const mongoose = require("mongoose");
+
 const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
 const WorkspaceMember = require("../models/WorkspaceMember");
 const Workspace = require("../models/Workspace");
+const ChatbotConfig = require("../models/ChatbotConfig");
+
 const { generateChatbotReply } = require("../utils/chatbotService");
-// Get all conversations for a workspace
+
+const ALLOWED_STATUSES = ["Open", "Pending", "Resolved", "Closed"];
+const MAX_MESSAGE_LENGTH = 5000;
+
+const isValidId = (id) =>
+  typeof id === "string" &&
+  /^[a-fA-F0-9]{24}$/.test(id) &&
+  mongoose.Types.ObjectId.isValid(id);
+
+const isValidEmail = (email) =>
+  typeof email === "string" &&
+  email.length <= 254 &&
+  /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+
+const validateMessage = (message) => {
+  return (
+    typeof message === "string" &&
+    message.trim().length > 0 &&
+    message.trim().length <= MAX_MESSAGE_LENGTH
+  );
+};
+
+const checkWorkspaceAccess = async (workspaceId, userId) => {
+  return WorkspaceMember.findOne({
+    workspaceId,
+    userId,
+    status: "Active",
+  });
+};
+
+// Check public workspace and chatbot availability
+const checkPublicWorkspace = async (workspaceId) => {
+  if (!isValidId(workspaceId)) {
+    return { error: "Invalid Workspace ID", status: 400 };
+  }
+
+  const workspace = await Workspace.findById(workspaceId);
+
+  if (!workspace) {
+    return { error: "Workspace not found", status: 404 };
+  }
+
+  const config = await ChatbotConfig.findOne({ workspaceId });
+
+  if (config && config.isEnabled === false) {
+    return {
+      error: "This chatbot is currently disabled",
+      status: 403,
+    };
+  }
+
+  return { workspace };
+};
+
+// GET WORKSPACE CONVERSATIONS
 const getConversations = async (req, res) => {
   try {
     const { workspaceId } = req.params;
 
-    const membership = await WorkspaceMember.findOne({
+    if (!isValidId(workspaceId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Workspace ID",
+      });
+    }
+
+    const membership = await checkWorkspaceAccess(
       workspaceId,
-      userId: req.user._id,
-      status: "Active",
-    });
+      req.user._id
+    );
 
     if (!membership) {
       return res.status(403).json({
@@ -41,10 +105,17 @@ const getConversations = async (req, res) => {
   }
 };
 
-// Get messages of a conversation
+// GET CONVERSATION MESSAGES
 const getConversationMessages = async (req, res) => {
   try {
     const { conversationId } = req.params;
+
+    if (!isValidId(conversationId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Conversation ID",
+      });
+    }
 
     const conversation = await Conversation.findById(conversationId);
 
@@ -55,11 +126,10 @@ const getConversationMessages = async (req, res) => {
       });
     }
 
-    const membership = await WorkspaceMember.findOne({
-      workspaceId: conversation.workspaceId,
-      userId: req.user._id,
-      status: "Active",
-    });
+    const membership = await checkWorkspaceAccess(
+      conversation.workspaceId,
+      req.user._id
+    );
 
     if (!membership) {
       return res.status(403).json({
@@ -88,20 +158,20 @@ const getConversationMessages = async (req, res) => {
   }
 };
 
-// Update conversation status
+// UPDATE CONVERSATION STATUS
 const updateConversationStatus = async (req, res) => {
   try {
     const { conversationId } = req.params;
     const { status } = req.body;
 
-    const allowedStatuses = [
-      "Open",
-      "Pending",
-      "Resolved",
-      "Closed",
-    ];
+    if (!isValidId(conversationId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Conversation ID",
+      });
+    }
 
-    if (!allowedStatuses.includes(status)) {
+    if (!ALLOWED_STATUSES.includes(status)) {
       return res.status(400).json({
         success: false,
         message: "Invalid conversation status",
@@ -117,11 +187,10 @@ const updateConversationStatus = async (req, res) => {
       });
     }
 
-    const membership = await WorkspaceMember.findOne({
-      workspaceId: conversation.workspaceId,
-      userId: req.user._id,
-      status: "Active",
-    });
+    const membership = await checkWorkspaceAccess(
+      conversation.workspaceId,
+      req.user._id
+    );
 
     if (!membership) {
       return res.status(403).json({
@@ -131,6 +200,7 @@ const updateConversationStatus = async (req, res) => {
     }
 
     conversation.status = status;
+
     await conversation.save();
 
     return res.status(200).json({
@@ -148,6 +218,7 @@ const updateConversationStatus = async (req, res) => {
   }
 };
 
+// CREATE PUBLIC CUSTOMER CONVERSATION
 const createCustomerConversation = async (req, res) => {
   try {
     const {
@@ -157,36 +228,59 @@ const createCustomerConversation = async (req, res) => {
       message,
     } = req.body;
 
-    if (!workspaceId || !message?.trim()) {
+    if (!workspaceId || !validateMessage(message)) {
       return res.status(400).json({
         success: false,
-        message: "Workspace ID and message are required",
+        message: "Workspace ID and a valid message are required",
       });
     }
 
-    if (message.trim().length > 5000) {
+    const workspaceCheck = await checkPublicWorkspace(workspaceId);
+
+    if (workspaceCheck.error) {
+      return res.status(workspaceCheck.status).json({
+        success: false,
+        message: workspaceCheck.error,
+      });
+    }
+
+    if (
+      customerName !== undefined &&
+      (typeof customerName !== "string" ||
+        customerName.trim().length > 100)
+    ) {
       return res.status(400).json({
         success: false,
-        message: "Message cannot exceed 5000 characters",
+        message: "Customer name must not exceed 100 characters",
       });
     }
 
-    const workspace = await Workspace.findById(workspaceId);
-
-    if (!workspace) {
-      return res.status(404).json({
+    if (
+      customerEmail !== undefined &&
+      customerEmail !== "" &&
+      !isValidEmail(customerEmail.trim())
+    ) {
+      return res.status(400).json({
         success: false,
-        message: "Workspace not found",
+        message: "Please enter a valid customer email",
       });
     }
+
+    const cleanMessage = message.trim();
 
     const conversation = await Conversation.create({
       workspaceId,
-      customerName: customerName?.trim() || "Guest",
-      customerEmail: customerEmail?.trim().toLowerCase() || "",
+      customerName:
+        typeof customerName === "string" && customerName.trim()
+          ? customerName.trim()
+          : "Guest",
+      customerEmail:
+        typeof customerEmail === "string"
+          ? customerEmail.trim().toLowerCase()
+          : "",
       source: "website",
       status: "Open",
-      lastMessage: message.trim(),
+      lastMessage: cleanMessage,
       lastMessageAt: new Date(),
     });
 
@@ -194,7 +288,7 @@ const createCustomerConversation = async (req, res) => {
       conversationId: conversation._id,
       workspaceId,
       senderType: "customer",
-      message: message.trim(),
+      message: cleanMessage,
     });
 
     let aiReply;
@@ -203,7 +297,8 @@ const createCustomerConversation = async (req, res) => {
     try {
       const result = await generateChatbotReply(
         workspaceId,
-        message.trim()
+        cleanMessage,
+        conversation._id
       );
 
       aiReply = result.answer;
@@ -245,10 +340,115 @@ const createCustomerConversation = async (req, res) => {
   }
 };
 
+// SEND PUBLIC CUSTOMER MESSAGE
+const sendPublicCustomerMessage = async (req, res) => {
+  try {
+    const { conversationId, workspaceId, message } = req.body;
+
+    if (!conversationId || !workspaceId || !validateMessage(message)) {
+      return res.status(400).json({
+        success: false,
+        message: "Conversation ID, workspace ID and a valid message are required",
+      });
+    }
+
+    if (!isValidId(conversationId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Conversation ID",
+      });
+    }
+
+    const workspaceCheck = await checkPublicWorkspace(workspaceId);
+
+    if (workspaceCheck.error) {
+      return res.status(workspaceCheck.status).json({
+        success: false,
+        message: workspaceCheck.error,
+      });
+    }
+
+    const conversation = await Conversation.findOne({
+      _id: conversationId,
+      workspaceId,
+    });
+
+    if (!conversation) {
+      return res.status(404).json({
+        success: false,
+        message: "Conversation not found",
+      });
+    }
+
+    if (["Resolved", "Closed"].includes(conversation.status)) {
+      return res.status(400).json({
+        success: false,
+        message: "This conversation is closed. Please start a new conversation.",
+      });
+    }
+
+    const cleanMessage = message.trim();
+
+    const customerMessage = await Message.create({
+      conversationId: conversation._id,
+      workspaceId,
+      senderType: "customer",
+      message: cleanMessage,
+    });
+
+    let aiReply;
+    let sources = [];
+
+    try {
+      const result = await generateChatbotReply(
+        workspaceId,
+        cleanMessage,
+        conversation._id
+      );
+
+      aiReply = result.answer;
+      sources = result.sources || [];
+    } catch (error) {
+      console.error("Public Chat AI Error:", error.message);
+
+      aiReply =
+        "Sorry, I'm unable to respond right now. Please contact our support team for assistance.";
+    }
+
+    const aiMessage = await Message.create({
+      conversationId: conversation._id,
+      workspaceId,
+      senderType: "ai",
+      message: aiReply,
+      sources,
+    });
+
+    conversation.lastMessage = aiReply;
+    conversation.lastMessageAt = new Date();
+
+    await conversation.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Message sent successfully",
+      conversation,
+      customerMessage,
+      aiMessage,
+    });
+  } catch (error) {
+    console.error("Send Public Customer Message Error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to send message",
+    });
+  }
+};
 
 module.exports = {
   getConversations,
   getConversationMessages,
   updateConversationStatus,
   createCustomerConversation,
+  sendPublicCustomerMessage,
 };

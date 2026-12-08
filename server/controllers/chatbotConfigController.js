@@ -1,6 +1,22 @@
 
+const mongoose = require("mongoose");
+
 const ChatbotConfig = require("../models/ChatbotConfig");
 const WorkspaceMember = require("../models/WorkspaceMember");
+
+const ALLOWED_POSITIONS = ["bottom-right", "bottom-left"];
+
+const MAX_LENGTHS = {
+  botName: 80,
+  welcomeMessage: 1000,
+  placeholder: 100,
+  offlineMessage: 1000,
+};
+
+const isValidId = (id) =>
+  typeof id === "string" &&
+  /^[a-fA-F0-9]{24}$/.test(id) &&
+  mongoose.Types.ObjectId.isValid(id);
 
 const hasWorkspaceAccess = async (workspaceId, userId) => {
   return WorkspaceMember.findOne({
@@ -10,10 +26,57 @@ const hasWorkspaceAccess = async (workspaceId, userId) => {
   });
 };
 
-// Get Chatbot Configuration
+// Validate chatbot configuration fields
+const validateConfigUpdates = (updates) => {
+  for (const [field, maxLength] of Object.entries(MAX_LENGTHS)) {
+    if (updates[field] !== undefined) {
+      if (
+        typeof updates[field] !== "string" ||
+        !updates[field].trim() ||
+        updates[field].trim().length > maxLength
+      ) {
+        return `${field} must contain 1-${maxLength} characters`;
+      }
+
+      updates[field] = updates[field].trim();
+    }
+  }
+
+  if (updates.primaryColor !== undefined) {
+    if (
+      typeof updates.primaryColor !== "string" ||
+      !/^#[0-9A-Fa-f]{6}$/.test(updates.primaryColor)
+    ) {
+      return "Please provide a valid hex color";
+    }
+  }
+
+  if (updates.position !== undefined) {
+    if (!ALLOWED_POSITIONS.includes(updates.position)) {
+      return "Invalid chatbot position";
+    }
+  }
+
+  if (updates.isEnabled !== undefined) {
+    if (typeof updates.isEnabled !== "boolean") {
+      return "isEnabled must be true or false";
+    }
+  }
+
+  return null;
+};
+
+// GET CHATBOT CONFIGURATION
 const getChatbotConfig = async (req, res) => {
   try {
     const { workspaceId } = req.params;
+
+    if (!isValidId(workspaceId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Workspace ID",
+      });
+    }
 
     const membership = await hasWorkspaceAccess(
       workspaceId,
@@ -33,24 +96,31 @@ const getChatbotConfig = async (req, res) => {
       config = await ChatbotConfig.create({ workspaceId });
     }
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       config,
     });
   } catch (error) {
-    console.error("Get Chatbot Config Error:", error);
+    console.error("Get Chatbot Config Error:", error.message);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Failed to fetch chatbot configuration",
     });
   }
 };
 
-// Update Chatbot Configuration
+// UPDATE CHATBOT CONFIGURATION
 const updateChatbotConfig = async (req, res) => {
   try {
     const { workspaceId } = req.params;
+
+    if (!isValidId(workspaceId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Workspace ID",
+      });
+    }
 
     const membership = await hasWorkspaceAccess(
       workspaceId,
@@ -89,23 +159,12 @@ const updateChatbotConfig = async (req, res) => {
       });
     }
 
-    if (
-      updates.primaryColor &&
-      !/^#[0-9A-Fa-f]{6}$/.test(updates.primaryColor)
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Please provide a valid hex color",
-      });
-    }
+    const validationError = validateConfigUpdates(updates);
 
-    if (
-      updates.position &&
-      !["bottom-right", "bottom-left"].includes(updates.position)
-    ) {
+    if (validationError) {
       return res.status(400).json({
         success: false,
-        message: "Invalid chatbot position",
+        message: validationError,
       });
     }
 
@@ -120,25 +179,32 @@ const updateChatbotConfig = async (req, res) => {
       }
     );
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       message: "Chatbot configuration updated successfully",
       config,
     });
   } catch (error) {
-    console.error("Update Chatbot Config Error:", error);
+    console.error("Update Chatbot Config Error:", error.message);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Failed to update chatbot configuration",
     });
   }
 };
 
-// Get Public Chatbot Configuration
+// GET PUBLIC CHATBOT CONFIGURATION
 const getPublicChatbotConfig = async (req, res) => {
   try {
     const { workspaceId } = req.params;
+
+    if (!isValidId(workspaceId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Workspace ID",
+      });
+    }
 
     const config = await ChatbotConfig.findOne({ workspaceId })
       .select(
@@ -152,14 +218,14 @@ const getPublicChatbotConfig = async (req, res) => {
       });
     }
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       config,
     });
   } catch (error) {
-    console.error("Public Chatbot Config Error:", error);
+    console.error("Public Chatbot Config Error:", error.message);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Failed to fetch public chatbot configuration",
     });
@@ -169,5 +235,5 @@ const getPublicChatbotConfig = async (req, res) => {
 module.exports = {
   getChatbotConfig,
   updateChatbotConfig,
-    getPublicChatbotConfig,
+  getPublicChatbotConfig,
 };

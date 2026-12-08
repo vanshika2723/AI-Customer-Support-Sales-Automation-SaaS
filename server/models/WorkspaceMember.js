@@ -25,7 +25,13 @@ const workspaceMemberSchema = new mongoose.Schema(
     status: {
       type: String,
       enum: ["Active", "Pending"],
-      default: "Active",
+      default: "Pending",
+    },
+
+    invitedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
     },
   },
   {
@@ -33,11 +39,17 @@ const workspaceMemberSchema = new mongoose.Schema(
   }
 );
 
-// A user can have only one membership per workspace
+// One membership per user in a workspace
 workspaceMemberSchema.index(
   { workspaceId: 1, userId: 1 },
   { unique: true }
 );
+
+// Find workspace members efficiently
+workspaceMemberSchema.index({
+  workspaceId: 1,
+  status: 1,
+});
 
 const WorkspaceMember = mongoose.model(
   "WorkspaceMember",

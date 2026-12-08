@@ -4,40 +4,79 @@ const User = require("../models/User");
 
 const protect = async (req, res, next) => {
   try {
-    let token;
+    const jwtSecret = process.env.JWT_SECRET;
 
-    if (
-      req.headers.authorization &&
-      req.headers.authorization.startsWith("Bearer ")
-    ) {
-      token = req.headers.authorization.split(" ")[1];
+    // Check server configuration
+    if (!jwtSecret || jwtSecret.length < 32) {
+      console.error("JWT_SECRET is missing or too short.");
+
+      return res.status(500).json({
+        success: false,
+        message: "Authentication service is not configured properly.",
+      });
     }
 
-    if (!token) {
+    const authorization = req.headers.authorization;
+
+    // Validate Bearer token
+    if (!authorization || !authorization.startsWith("Bearer ")) {
       return res.status(401).json({
         success: false,
         message: "Not authorized. Please login.",
       });
     }
 
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const token = authorization.slice(7).trim();
 
+    if (!token) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication token is missing.",
+      });
+    }
+
+    // Verify JWT
+    const decoded = jwt.verify(token, jwtSecret, {
+      algorithms: ["HS256"],
+    });
+
+    if (!decoded.id) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid authentication token.",
+      });
+    }
+
+    // Verify user still exists
     const user = await User.findById(decoded.id).select("-password");
 
     if (!user) {
       return res.status(401).json({
         success: false,
-        message: "User no longer exists",
+        message: "User no longer exists. Please login again.",
       });
     }
 
     req.user = user;
 
-    next();
+    return next();
   } catch (error) {
-    return res.status(401).json({
+    if (
+      error.name === "TokenExpiredError" ||
+      error.name === "JsonWebTokenError" ||
+      error.name === "NotBeforeError"
+    ) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid or expired token. Please login again.",
+      });
+    }
+
+    console.error("Authentication Middleware Error:", error.message);
+
+    return res.status(500).json({
       success: false,
-      message: "Invalid or expired token",
+      message: "Authentication failed due to a server error.",
     });
   }
 };

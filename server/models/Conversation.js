@@ -57,10 +57,24 @@ const conversationSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+// Workspace conversation filtering and recent activity sorting
 conversationSchema.index({
   workspaceId: 1,
   status: 1,
   lastMessageAt: -1,
+});
+
+// Assigned agent conversation filtering
+conversationSchema.index({
+  workspaceId: 1,
+  assignedTo: 1,
+  lastMessageAt: -1,
+});
+
+// Workspace conversation history sorting
+conversationSchema.index({
+  workspaceId: 1,
+  createdAt: -1,
 });
 
 const Conversation = mongoose.model(

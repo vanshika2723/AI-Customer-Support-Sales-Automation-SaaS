@@ -6,12 +6,14 @@ const {
   loginUser,
 } = require("../controllers/authController");
 
+const { authLimiter } = require("../middleware/rateLimiter");
+
 const router = express.Router();
 
-// Register
-router.post("/register", registerUser);
+// Register with rate limiting
+router.post("/register", authLimiter, registerUser);
 
-// Login
-router.post("/login", loginUser);
+// Login with rate limiting
+router.post("/login", authLimiter, loginUser);
 
 module.exports = router;

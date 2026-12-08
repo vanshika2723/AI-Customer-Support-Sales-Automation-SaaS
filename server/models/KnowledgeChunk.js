@@ -50,9 +50,23 @@ const knowledgeChunkSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+// Workspace and knowledge item lookup
 knowledgeChunkSchema.index({
   workspaceId: 1,
   knowledgeItemId: 1,
+});
+
+// Retrieve chunks in their original order
+knowledgeChunkSchema.index({
+  workspaceId: 1,
+  knowledgeItemId: 1,
+  "metadata.chunkIndex": 1,
+});
+
+// Workspace-wise chunk retrieval
+knowledgeChunkSchema.index({
+  workspaceId: 1,
+  createdAt: -1,
 });
 
 const KnowledgeChunk = mongoose.model(

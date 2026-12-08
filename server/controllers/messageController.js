@@ -1,4 +1,6 @@
 
+const mongoose = require("mongoose");
+
 const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
 const WorkspaceMember = require("../models/WorkspaceMember");
@@ -9,7 +11,16 @@ const sendAgentReply = async (req, res) => {
     const { conversationId } = req.params;
     const { message } = req.body;
 
-    if (!message || !message.trim()) {
+    // Validate conversation ID
+    if (!mongoose.Types.ObjectId.isValid(conversationId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Conversation ID",
+      });
+    }
+
+    // Validate message
+    if (typeof message !== "string" || !message.trim()) {
       return res.status(400).json({
         success: false,
         message: "Message is required",
@@ -32,6 +43,7 @@ const sendAgentReply = async (req, res) => {
       });
     }
 
+    // Verify active workspace membership
     const membership = await WorkspaceMember.findOne({
       workspaceId: conversation.workspaceId,
       userId: req.user._id,
@@ -45,6 +57,7 @@ const sendAgentReply = async (req, res) => {
       });
     }
 
+    // Prevent replies to closed conversations
     if (["Resolved", "Closed"].includes(conversation.status)) {
       return res.status(400).json({
         success: false,

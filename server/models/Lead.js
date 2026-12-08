@@ -65,10 +65,24 @@ const leadSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+// Workspace-wise status filtering and recent leads
 leadSchema.index({
   workspaceId: 1,
   status: 1,
   createdAt: -1,
+});
+
+// Assigned agent's leads
+leadSchema.index({
+  workspaceId: 1,
+  assignedTo: 1,
+  createdAt: -1,
+});
+
+// Workspace email lookup
+leadSchema.index({
+  workspaceId: 1,
+  email: 1,
 });
 
 const Lead = mongoose.model("Lead", leadSchema);
