@@ -1,6 +1,6 @@
 
 const mongoose = require("mongoose");
-
+const createAuditLog = require("../utils/createAuditLog");
 const ChatbotConfig = require("../models/ChatbotConfig");
 const WorkspaceMember = require("../models/WorkspaceMember");
 const cloudinary = require("../config/cloudinary");
@@ -222,6 +222,14 @@ const updateChatbotConfig = async (req, res) => {
       });
     }
 
+    // Fetch existing config BEFORE updating it
+    const previousConfig = await ChatbotConfig.findOne({
+      workspaceId,
+    }).select("isEnabled");
+
+    const wasNewConfig = !previousConfig;
+    const previousEnabledState = previousConfig?.isEnabled;
+
     updates.isConfigured = true;
 
     const config = await ChatbotConfig.findOneAndUpdate(
@@ -234,6 +242,37 @@ const updateChatbotConfig = async (req, res) => {
         setDefaultsOnInsert: true,
       }
     );
+
+    // Create audit log
+    await createAuditLog({
+      workspaceId,
+      actorId: req.user._id,
+      action: wasNewConfig
+        ? "CHATBOT_CONFIG_CREATED"
+        : "CHATBOT_CONFIG_UPDATED",
+      resource: "ChatbotConfig",
+      resourceId: config._id,
+      description: wasNewConfig
+        ? "Chatbot configuration was created"
+        : "Chatbot configuration was updated",
+      metadata: {
+        updatedFields: Object.keys(updates).filter(
+          (field) => field !== "isConfigured"
+        ),
+        isEnabled: config.isEnabled,
+        appearanceChanged: [
+          "primaryColor",
+          "avatarUrl",
+          "position",
+          "botName",
+        ].some((field) => updates[field] !== undefined),
+        enabledStateChanged:
+          !wasNewConfig &&
+          updates.isEnabled !== undefined &&
+          previousEnabledState !== config.isEnabled,
+      },
+      req,
+    });
 
     return res.status(200).json({
       success: true,
@@ -360,27 +399,40 @@ const uploadChatbotAvatar = async (req, res) => {
       }
     );
 
+    // Create avatar upload audit log
+    await createAuditLog({
+      workspaceId,
+      actorId: req.user._id,
+      action: "CHATBOT_AVATAR_UPLOADED",
+      resource: "ChatbotConfig",
+      resourceId: config._id,
+      description: "Chatbot avatar was uploaded or replaced",
+      metadata: {
+        storage: "Cloudinary",
+      },
+      req,
+    });
+
     return res.status(200).json({
       success: true,
       message: "Chatbot avatar uploaded successfully",
       avatarUrl: uploadResult.secure_url,
       config,
     });
-  }  catch (error) {
-  console.error("Upload Chatbot Avatar Error:", {
-    message: error.message,
-    http_code: error.http_code,
-    name: error.name,
-    cloudinaryError: error.error?.message,
-  });
+  } catch (error) {
+    console.error("Upload Chatbot Avatar Error:", {
+      message: error.message,
+      http_code: error.http_code,
+      name: error.name,
+      cloudinaryError: error.error?.message,
+    });
 
-  return res.status(500).json({
-    success: false,
-    message: error.message || "Failed to upload chatbot avatar",
-  });
-}
-}
-
+    return res.status(500).json({
+      success: false,
+      message: error.message || "Failed to upload chatbot avatar",
+    });
+  }
+};
 
 // GET PUBLIC CHATBOT CONFIGURATION
 const getPublicChatbotConfig = async (req, res) => {

@@ -1,6 +1,6 @@
 
 const mongoose = require("mongoose");
-
+const createAuditLog = require("../utils/createAuditLog");
 const Workspace = require("../models/Workspace");
 const WorkspaceMember = require("../models/WorkspaceMember");
 const KnowledgeItem = require("../models/KnowledgeItem");
@@ -189,7 +189,18 @@ const createWorkspace = async (req, res) => {
         { session }
       );
     });
-
+await createAuditLog({
+  workspaceId: workspace._id,
+  actorId: req.user._id,
+  action: "WORKSPACE_CREATED",
+  resource: "Workspace",
+  resourceId: workspace._id,
+  description: `Workspace "${workspace.name}" was created`,
+  metadata: {
+    industry: workspace.industry,
+  },
+  req,
+});
     return res.status(201).json({
       success: true,
       message: "Workspace created successfully",
@@ -363,6 +374,24 @@ const updateWorkspace = async (req, res) => {
     workspace.supportEmail = normalizedEmail;
 
     await workspace.save();
+    await createAuditLog({
+  workspaceId: workspace._id,
+  actorId: req.user._id,
+  action: "WORKSPACE_UPDATED",
+  resource: "Workspace",
+  resourceId: workspace._id,
+  description: `Workspace "${workspace.name}" settings were updated`,
+  metadata: {
+    updatedFields: [
+      "name",
+      "industry",
+      "websiteUrl",
+      "timezone",
+      "supportEmail",
+    ],
+  },
+  req,
+});
 
     return res.status(200).json({
       success: true,
@@ -491,6 +520,18 @@ const updateAIUsageLimits = async (req, res) => {
     };
 
     await workspace.save();
+    await createAuditLog({
+  workspaceId: workspace._id,
+  actorId: req.user._id,
+  action: "AI_USAGE_LIMITS_UPDATED",
+  resource: "Workspace",
+  resourceId: workspace._id,
+  description: "Workspace AI usage limits were updated",
+  metadata: {
+    usageLimits: workspace.usageLimits,
+  },
+  req,
+});
 
     return res.status(200).json({
       success: true,
@@ -503,6 +544,142 @@ const updateAIUsageLimits = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to update AI usage limits",
+    });
+  }
+};
+
+// EXPORT WORKSPACE DATA
+const exportWorkspaceData = async (req, res) => {
+  try {
+    const { workspaceId } = req.params;
+
+    if (!isValidId(workspaceId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Workspace ID",
+      });
+    }
+
+    // Only the workspace Owner can export data
+    const workspace = await verifyWorkspaceOwner(
+      workspaceId,
+      req.user._id
+    );
+
+    if (!workspace) {
+      return res.status(403).json({
+        success: false,
+        message: "Only workspace owners can export workspace data",
+      });
+    }
+
+    const [
+      members,
+      knowledgeItems,
+      knowledgeChunks,
+      conversations,
+      messages,
+      leads,
+      chatbotConfigs,
+      aiUsage,
+    ] = await Promise.all([
+      WorkspaceMember.find({ workspaceId: workspace._id })
+        .populate("userId", "fullName email")
+        .select("-__v")
+        .lean(),
+
+      KnowledgeItem.find({ workspaceId: workspace._id })
+        .select("-__v")
+        .lean(),
+
+      KnowledgeChunk.find({ workspaceId: workspace._id })
+        .select("-embedding -__v")
+        .lean(),
+
+      Conversation.find({ workspaceId: workspace._id })
+        .select("-__v")
+        .lean(),
+
+      Message.find({ workspaceId: workspace._id })
+        .select("-__v")
+        .lean(),
+
+      Lead.find({ workspaceId: workspace._id })
+        .select("-__v")
+        .lean(),
+
+      ChatbotConfig.find({ workspaceId: workspace._id })
+        .select("-__v")
+        .lean(),
+
+      AIUsage.find({ workspaceId: workspace._id })
+        .select("-__v")
+        .lean(),
+    ]);
+
+    const exportData = {
+      exportInfo: {
+        application: "VIRELEO Assist",
+        workspaceId: workspace._id,
+        workspaceName: workspace.name,
+        exportedAt: new Date().toISOString(),
+        exportedBy: req.user._id,
+        formatVersion: "1.0",
+      },
+
+      workspace: workspace.toObject(),
+
+      members,
+      knowledgeBase: {
+        items: knowledgeItems,
+        chunks: knowledgeChunks,
+      },
+
+      conversations,
+      messages,
+      leads,
+      chatbotConfigs,
+      aiUsage,
+
+      summary: {
+        members: members.length,
+        knowledgeItems: knowledgeItems.length,
+        knowledgeChunks: knowledgeChunks.length,
+        conversations: conversations.length,
+        messages: messages.length,
+        leads: leads.length,
+        chatbotConfigs: chatbotConfigs.length,
+        aiUsageRecords: aiUsage.length,
+      },
+    };
+
+    const safeName = workspace.name
+      .replace(/[^a-z0-9-_]/gi, "_")
+      .slice(0, 60);
+
+    const filename = `${safeName}_workspace_export_${Date.now()}.json`;
+
+    res.setHeader(
+      "Content-Type",
+      "application/json; charset=utf-8"
+    );
+
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="${filename}"`
+    );
+
+    res.setHeader("Cache-Control", "no-store");
+
+    return res.status(200).send(
+      JSON.stringify(exportData, null, 2)
+    );
+  } catch (error) {
+    console.error("Workspace Export Error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to export workspace data",
     });
   }
 };
@@ -574,5 +751,6 @@ module.exports = {
   getMyWorkspaces,
   updateWorkspace,
   updateAIUsageLimits,
+  exportWorkspaceData,
   deleteWorkspace,
 };

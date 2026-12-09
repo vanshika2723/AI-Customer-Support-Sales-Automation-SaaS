@@ -8,6 +8,8 @@ const WorkspaceMember = require("../models/WorkspaceMember");
 const Workspace = require("../models/Workspace");
 const ChatbotConfig = require("../models/ChatbotConfig");
 
+const createAuditLog = require("../utils/createAuditLog");
+
 const { generateChatbotReply } = require("../utils/chatbotService");
 const { getAIUsageStatus } = require("../utils/gemini");
 
@@ -32,7 +34,7 @@ const validateMessage = (message) =>
   message.trim().length > 0 &&
   message.trim().length <= MAX_MESSAGE_LENGTH;
 
-// Safely retrieve usage status without interrupting chatbot responses.
+// SAFELY RETRIEVE AI USAGE STATUS
 const getSafeAIUsageStatus = async (workspaceId) => {
   try {
     return await getAIUsageStatus(workspaceId);
@@ -42,7 +44,7 @@ const getSafeAIUsageStatus = async (workspaceId) => {
   }
 };
 
-// Detect explicit requests for a human support agent.
+// DETECT HUMAN HANDOFF REQUEST
 const isHumanHandoffRequest = (message) => {
   const text = message.toLowerCase().trim();
 
@@ -59,6 +61,7 @@ const isHumanHandoffRequest = (message) => {
   return handoffPatterns.some((pattern) => pattern.test(text));
 };
 
+// CHECK WORKSPACE ACCESS
 const checkWorkspaceAccess = async (workspaceId, userId) => {
   return WorkspaceMember.findOne({
     workspaceId,
@@ -141,12 +144,29 @@ const checkPublicWorkspace = async (workspaceId) => {
 };
 
 // SAVE HANDOFF EVENT
-const createHandoff = async (conversation, workspaceId) => {
+const createHandoff = async (conversation, workspaceId, req = null) => {
+  const previousStatus = conversation.status;
+
   conversation.status = "Pending";
   conversation.lastMessage = HANDOFF_REPLY;
   conversation.lastMessageAt = new Date();
 
   await conversation.save();
+
+  await createAuditLog({
+    workspaceId,
+    actorId: req?.user?._id || null,
+    action: "HANDOFF_REQUESTED",
+    resource: "Conversation",
+    resourceId: conversation._id,
+    description: "Customer requested human support",
+    metadata: {
+      previousStatus,
+      newStatus: "Pending",
+      customerName: conversation.customerName,
+    },
+    req,
+  });
 
   const systemMessage = await Message.create({
     conversationId: conversation._id,
@@ -181,7 +201,7 @@ const handleAIUsageLimitError = async (
 
   const aiUsage =
     error.usageStatus ||
-    await getSafeAIUsageStatus(conversation.workspaceId);
+    (await getSafeAIUsageStatus(conversation.workspaceId));
 
   return res.status(429).json({
     success: false,
@@ -332,8 +352,26 @@ const updateConversationStatus = async (req, res) => {
       });
     }
 
+    const previousStatus = conversation.status;
+
     conversation.status = status;
     await conversation.save();
+
+    if (previousStatus !== status) {
+      await createAuditLog({
+        workspaceId: conversation.workspaceId,
+        actorId: req.user._id,
+        action: "CONVERSATION_STATUS_UPDATED",
+        resource: "Conversation",
+        resourceId: conversation._id,
+        description: `Conversation status changed from ${previousStatus} to ${status}`,
+        metadata: {
+          previousStatus,
+          newStatus: status,
+        },
+        req,
+      });
+    }
 
     return res.status(200).json({
       success: true,
@@ -391,6 +429,10 @@ const assignConversation = async (req, res) => {
       });
     }
 
+    const previousAssignedTo = conversation.assignedTo
+      ? conversation.assignedTo.toString()
+      : null;
+
     if (assignedTo === null || assignedTo === "") {
       conversation.assignedTo = null;
     } else {
@@ -419,6 +461,30 @@ const assignConversation = async (req, res) => {
     }
 
     await conversation.save();
+
+    const newAssignedTo = conversation.assignedTo
+      ? conversation.assignedTo.toString()
+      : null;
+
+    if (previousAssignedTo !== newAssignedTo) {
+      await createAuditLog({
+        workspaceId: conversation.workspaceId,
+        actorId: req.user._id,
+        action: newAssignedTo
+          ? "CONVERSATION_ASSIGNED"
+          : "CONVERSATION_UNASSIGNED",
+        resource: "Conversation",
+        resourceId: conversation._id,
+        description: newAssignedTo
+          ? "Conversation was assigned to a support agent"
+          : "Conversation was unassigned from its support agent",
+        metadata: {
+          previousAssignedTo,
+          assignedTo: newAssignedTo,
+        },
+        req,
+      });
+    }
 
     const updatedConversation = await Conversation.findById(
       conversationId
@@ -524,6 +590,20 @@ const createCustomerConversation = async (req, res) => {
       lastMessageAt: new Date(),
     });
 
+    await createAuditLog({
+      workspaceId,
+      actorId: null,
+      action: "CONVERSATION_CREATED",
+      resource: "Conversation",
+      resourceId: conversation._id,
+      description: "A new customer conversation was created",
+      metadata: {
+        source: "chatbot",
+        customerName: conversation.customerName,
+      },
+      req,
+    });
+
     await captureChatbotLead(conversation);
 
     const customerMessage = await Message.create({
@@ -533,11 +613,12 @@ const createCustomerConversation = async (req, res) => {
       message: cleanMessage,
     });
 
-    // Human handoff takes priority over AI usage limits.
+    // HUMAN HANDOFF TAKES PRIORITY OVER AI USAGE LIMITS
     if (isHumanHandoffRequest(cleanMessage)) {
       const { systemMessage, aiMessage } = await createHandoff(
         conversation,
-        workspaceId
+        workspaceId,
+        req
       );
 
       const aiUsage = await getSafeAIUsageStatus(workspaceId);
@@ -681,11 +762,12 @@ const sendPublicCustomerMessage = async (req, res) => {
       message: cleanMessage,
     });
 
-    // Human handoff remains available even if the AI limit is reached.
+    // HUMAN HANDOFF REMAINS AVAILABLE EVEN IF AI LIMIT IS REACHED
     if (isHumanHandoffRequest(cleanMessage)) {
       const { systemMessage, aiMessage } = await createHandoff(
         conversation,
-        workspaceId
+        workspaceId,
+        req
       );
 
       const aiUsage = await getSafeAIUsageStatus(workspaceId);

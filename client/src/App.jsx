@@ -1,6 +1,7 @@
 
 import { Routes, Route, Navigate } from "react-router-dom";
 
+import Landing from "./pages/Landing";
 import Login from "./pages/Login";
 import Register from "./pages/Register";
 import VerifyEmail from "./pages/VerifyEmail";
@@ -21,6 +22,9 @@ import DashboardLayout from "./layouts/DashboardLayout";
 function App() {
   return (
     <Routes>
+      {/* Public Landing Page */}
+      <Route path="/" element={<Landing />} />
+
       {/* Public Authentication Routes */}
       <Route element={<PublicRoute />}>
         <Route path="/login" element={<Login />} />
@@ -47,9 +51,8 @@ function App() {
         </Route>
       </Route>
 
-      {/* Default Routes */}
-      <Route path="/" element={<Navigate to="/dashboard" replace />} />
-      <Route path="*" element={<Navigate to="/dashboard" replace />} />
+      {/* Fallback Route */}
+      <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );
 }

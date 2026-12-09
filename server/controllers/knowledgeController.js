@@ -1,4 +1,4 @@
-
+const createAuditLog = require("../utils/createAuditLog");
 const mongoose = require("mongoose");
 const { extractWebsiteText } = require("../utils/websiteTextExtractor");
 const KnowledgeItem = require("../models/KnowledgeItem");
@@ -196,7 +196,18 @@ const createKnowledge = async (req, res) => {
       content: content.trim(),
       sourceType: selectedSourceType,
     });
-
+await createAuditLog({
+  workspaceId,
+  actorId: req.user._id,
+  action: "KNOWLEDGE_CREATED",
+  resource: "KnowledgeItem",
+  resourceId: knowledge._id,
+  description: `Knowledge item "${knowledge.title}" was created`,
+  metadata: {
+    sourceType: knowledge.sourceType,
+  },
+  req,
+});
     return res.status(201).json({
       success: true,
       message: "Knowledge and AI chunks created successfully",
@@ -277,7 +288,19 @@ const uploadKnowledge = async (req, res) => {
       content: extractedContent,
       sourceType: "file",
     });
-
+await createAuditLog({
+  workspaceId,
+  actorId: req.user._id,
+  action: "KNOWLEDGE_FILE_UPLOADED",
+  resource: "KnowledgeItem",
+  resourceId: knowledge._id,
+  description: `Knowledge file "${knowledge.title}" was uploaded`,
+  metadata: {
+    sourceType: "file",
+    fileType: req.file.mimetype,
+  },
+  req,
+});
     return res.status(201).json({
       success: true,
       message: "File uploaded and knowledge chunks created successfully",
@@ -357,6 +380,19 @@ const importWebsiteKnowledge = async (req, res) => {
       content: extracted.content,
       sourceType: "website",
     });
+    await createAuditLog({
+  workspaceId,
+  actorId: req.user._id,
+  action: "KNOWLEDGE_WEBSITE_IMPORTED",
+  resource: "KnowledgeItem",
+  resourceId: knowledge._id,
+  description: `Website content "${knowledge.title}" was imported`,
+  metadata: {
+    sourceType: "website",
+    sourceUrl: extracted.url,
+  },
+  req,
+});
 
     return res.status(201).json({
       success: true,
@@ -505,6 +541,19 @@ const updateKnowledge = async (req, res) => {
 
     await knowledge.save();
     await syncKnowledgeChunks(knowledge);
+    await createAuditLog({
+  workspaceId: knowledge.workspaceId,
+  actorId: req.user._id,
+  action: "KNOWLEDGE_UPDATED",
+  resource: "KnowledgeItem",
+  resourceId: knowledge._id,
+  description: `Knowledge item "${knowledge.title}" was updated`,
+  metadata: {
+    active: knowledge.active,
+    sourceType: knowledge.sourceType,
+  },
+  req,
+});
 
     return res.status(200).json({
       success: true,
@@ -560,6 +609,19 @@ const deleteKnowledge = async (req, res) => {
     });
 
     await KnowledgeItem.findByIdAndDelete(id);
+
+    await createAuditLog({
+  workspaceId: knowledge.workspaceId,
+  actorId: req.user._id,
+  action: "KNOWLEDGE_DELETED",
+  resource: "KnowledgeItem",
+  resourceId: knowledge._id,
+  description: `Knowledge item "${knowledge.title}" was deleted`,
+  metadata: {
+    sourceType: knowledge.sourceType,
+  },
+  req,
+});
 
     return res.status(200).json({
       success: true,

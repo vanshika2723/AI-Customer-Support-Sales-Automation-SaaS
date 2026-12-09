@@ -8,11 +8,19 @@ import {
   CheckCircle2,
   RefreshCw,
   Palette,
+    Trash2,
+  Clock,
   MessageSquare,
   Power,
+  Activity,
+ChevronLeft,
+ChevronRight,
+Filter,
   Code,
   Copy,
   Check,
+   Download,
+  FileJson,
   Globe,
   Upload,
   ImagePlus,
@@ -32,6 +40,23 @@ function ChatbotSettings() {
   const [success, setSuccess] = useState("");
   const [isWorkspaceOwner, setIsWorkspaceOwner] = useState(false);
 const [savingUsage, setSavingUsage] = useState(false);
+const [deletionReason, setDeletionReason] = useState("");
+const [deletionRequests, setDeletionRequests] = useState([]);
+const [loadingDeletion, setLoadingDeletion] = useState(false);
+const [submittingDeletion, setSubmittingDeletion] = useState(false);
+const [cancellingDeletionId, setCancellingDeletionId] = useState("");
+// AUDIT LOGS
+const [auditLogs, setAuditLogs] = useState([]);
+const [loadingAuditLogs, setLoadingAuditLogs] = useState(false);
+const [auditActionFilter, setAuditActionFilter] = useState("");
+const [auditPage, setAuditPage] = useState(1);
+
+const [auditPagination, setAuditPagination] = useState({
+  total: 0,
+  totalPages: 1,
+  hasNextPage: false,
+  hasPrevPage: false,
+});
 
 const [usageLimits, setUsageLimits] = useState({
   monthlyRequests: 1000,
@@ -64,7 +89,158 @@ const [usageLimits, setUsageLimits] = useState({
   async
 ></script>`
     : "";
+// LOAD WORKSPACE DELETION REQUESTS
+const loadDeletionRequests = async (id) => {
+  try {
+    setLoadingDeletion(true);
 
+    const response = await API.get(
+      `/workspaces/${id}/deletion-requests`
+    );
+
+    setDeletionRequests(response.data.requests || []);
+  } catch (err) {
+    setError(
+      err.response?.data?.message ||
+        "Unable to load deletion requests."
+    );
+  } finally {
+    setLoadingDeletion(false);
+  }
+};
+// LOAD AUDIT LOGS
+const loadAuditLogs = async (
+  id,
+  page = 1,
+  action = ""
+) => {
+  if (!id) return;
+
+  try {
+    setLoadingAuditLogs(true);
+
+    const response = await API.get(
+      `/workspaces/${id}/audit-logs`,
+      {
+        params: {
+          page,
+          limit: 20,
+          ...(action ? { action } : {}),
+        },
+      }
+    );
+
+    const logs =
+      response.data.logs ||
+      response.data.auditLogs ||
+      [];
+
+    const pagination = response.data.pagination || {};
+
+    setAuditLogs(logs);
+
+    setAuditPage(page);
+
+    setAuditPagination({
+      total:
+        pagination.total ??
+        pagination.totalLogs ??
+        logs.length,
+      totalPages:
+        pagination.totalPages ?? 1,
+      hasNextPage:
+        pagination.hasNextPage ?? page < (pagination.totalPages || 1),
+      hasPrevPage:
+        pagination.hasPrevPage ?? page > 1,
+    });
+  } catch (err) {
+    setError(
+      err.response?.data?.message ||
+        "Unable to load audit logs."
+    );
+  } finally {
+    setLoadingAuditLogs(false);
+  }
+};
+// SUBMIT DELETION REQUEST
+const handleSubmitDeletionRequest = async () => {
+  if (!workspaceId || !isWorkspaceOwner) {
+    setError("Only the workspace owner can request deletion.");
+    return;
+  }
+
+  if (!deletionReason.trim()) {
+    setError("Please enter a reason for deletion.");
+    return;
+  }
+
+  if (deletionReason.trim().length > 1000) {
+    setError("Reason cannot exceed 1000 characters.");
+    return;
+  }
+
+  const confirmed = window.confirm(
+    "Are you sure you want to submit a workspace deletion request? This will not delete your data immediately."
+  );
+
+  if (!confirmed) return;
+
+  try {
+    setSubmittingDeletion(true);
+    setError("");
+    setSuccess("");
+
+    const response = await API.post(
+      `/workspaces/${workspaceId}/deletion-requests`,
+      { reason: deletionReason.trim() }
+    );
+
+    setDeletionRequests((previous) => [
+      response.data.request,
+      ...previous,
+    ]);
+
+    setDeletionReason("");
+    setSuccess("Workspace deletion request submitted successfully.");
+  } catch (err) {
+    setError(
+      err.response?.data?.message ||
+        "Unable to submit deletion request."
+    );
+  } finally {
+    setSubmittingDeletion(false);
+  }
+};
+
+// CANCEL DELETION REQUEST
+const handleCancelDeletionRequest = async (requestId) => {
+  const confirmed = window.confirm(
+    "Are you sure you want to cancel this deletion request?"
+  );
+
+  if (!confirmed) return;
+
+  try {
+    setCancellingDeletionId(requestId);
+    setError("");
+    setSuccess("");
+
+    await API.patch(
+      `/workspaces/${workspaceId}/deletion-requests/${requestId}/cancel`
+    );
+
+    await loadDeletionRequests(workspaceId);
+
+    setSuccess("Deletion request cancelled successfully.");
+  } catch (err) {
+    setError(
+      err.response?.data?.message ||
+        "Unable to cancel deletion request."
+    );
+  } finally {
+    setCancellingDeletionId("");
+  }
+};
   const fetchSettings = async () => {
     try {
       setLoading(true);
@@ -103,7 +279,13 @@ setUsageLimits({
         return;
       }
 
-      setWorkspaceId(id);
+setWorkspaceId(id);
+
+await loadAuditLogs(id, 1, "");
+
+if ((firstWorkspace.role || workspace.role) === "Owner") {
+  await loadDeletionRequests(id);
+}
 
       const response = await API.get(`/chatbot-config/${id}`);
       const config = response.data.config || response.data.chatbotConfig;
@@ -229,6 +411,59 @@ setUsageLimits({
       ),
     }));
   };
+
+const [exporting, setExporting] = useState(false);
+
+const handleExportWorkspace = async () => {
+  if (!workspaceId) {
+    setError("Workspace not found.");
+    return;
+  }
+
+  if (!isWorkspaceOwner) {
+    setError("Only the workspace owner can export workspace data.");
+    return;
+  }
+
+  try {
+    setExporting(true);
+    setError("");
+    setSuccess("");
+
+    const response = await API.get(
+      `/workspaces/${workspaceId}/export`,
+      { responseType: "blob" }
+    );
+
+    const blob = new Blob([response.data], {
+      type: "application/json",
+    });
+
+    const downloadUrl = window.URL.createObjectURL(blob);
+    const link = document.createElement("a");
+
+    link.href = downloadUrl;
+    link.download = `VIRELEO_Workspace_Export_${new Date()
+      .toISOString()
+      .slice(0, 10)}.json`;
+
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+
+    window.URL.revokeObjectURL(downloadUrl);
+
+    setSuccess("Workspace data exported successfully!");
+  } catch (err) {
+    setError(
+      err.response?.data?.message ||
+        "Unable to export workspace data."
+    );
+  } finally {
+    setExporting(false);
+  }
+};
+
 const handleSaveUsageLimits = async (event) => {
   event.preventDefault();
 
@@ -527,6 +762,448 @@ const handleSaveUsageLimits = async (event) => {
 
     {savingUsage ? "Saving Limits..." : "Save AI Usage Limits"}
   </button>
+</div>
+
+{/* WORKSPACE DATA EXPORT */}
+<div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+  <div className="mb-5 flex items-center gap-3">
+    <div className="rounded-xl bg-emerald-100 p-3 text-emerald-700">
+      <FileJson size={22} />
+    </div>
+
+    <div>
+      <h2 className="font-bold text-slate-900">
+        Workspace Data Export
+      </h2>
+      <p className="text-sm text-slate-500">
+        Download a backup of your workspace information.
+      </p>
+    </div>
+  </div>
+
+  <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+    <p className="mb-3 text-sm font-semibold text-slate-800">
+      Your export includes:
+    </p>
+
+    <ul className="space-y-2 text-sm text-slate-600">
+      {[
+        "Workspace profile and team members",
+        "Knowledge base and documents",
+        "Conversations and messages",
+        "Customer leads",
+        "Chatbot configuration",
+        "AI usage history",
+      ].map((item) => (
+        <li key={item} className="flex items-center gap-2">
+          <CheckCircle2 size={16} className="text-emerald-600" />
+          {item}
+        </li>
+      ))}
+    </ul>
+  </div>
+
+  {!isWorkspaceOwner && (
+    <p className="mt-4 text-sm text-amber-700">
+      Only the Workspace Owner can export workspace data.
+    </p>
+  )}
+
+  <button
+    type="button"
+    onClick={handleExportWorkspace}
+    disabled={!isWorkspaceOwner || exporting || !workspaceId}
+    className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+  >
+    {exporting ? (
+      <Loader2 size={18} className="animate-spin" />
+    ) : (
+      <Download size={18} />
+    )}
+
+    {exporting ? "Preparing Export..." : "Download Workspace Data"}
+  </button>
+
+  <p className="mt-3 text-xs leading-5 text-slate-400">
+    Your workspace data will be downloaded as a JSON file.
+  </p>
+</div>
+{/* WORKSPACE DATA DELETION */}
+<div className="rounded-2xl border border-red-200 bg-white p-6 shadow-sm">
+  <div className="mb-5 flex items-center gap-3">
+    <div className="rounded-xl bg-red-100 p-3 text-red-700">
+      <Trash2 size={22} />
+    </div>
+
+    <div>
+      <h2 className="font-bold text-slate-900">
+        Workspace Data Deletion
+      </h2>
+      <p className="text-sm text-slate-500">
+        Request deletion of your workspace and associated data.
+      </p>
+    </div>
+  </div>
+
+  <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50 p-4">
+    <div className="flex items-start gap-2">
+      <AlertCircle size={18} className="mt-0.5 shrink-0 text-amber-600" />
+      <p className="text-sm leading-6 text-amber-800">
+        Submitting a request does not immediately delete your workspace.
+        Your request will remain pending until reviewed and processed.
+      </p>
+    </div>
+  </div>
+
+  {!isWorkspaceOwner ? (
+    <p className="text-sm text-slate-500">
+      Only the Workspace Owner can submit deletion requests.
+    </p>
+  ) : (
+    <>
+      <label className="mb-2 block text-sm font-semibold text-slate-700">
+        Reason for deletion
+      </label>
+
+      <textarea
+        value={deletionReason}
+        onChange={(event) => setDeletionReason(event.target.value)}
+        rows={4}
+        maxLength={1000}
+        placeholder="Please explain why you want to delete this workspace..."
+        className="w-full resize-none rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-red-400"
+      />
+
+      <p className="mt-1 text-right text-xs text-slate-400">
+        {deletionReason.length}/1000
+      </p>
+
+      <button
+        type="button"
+        onClick={handleSubmitDeletionRequest}
+        disabled={
+          submittingDeletion ||
+          !deletionReason.trim() ||
+          deletionRequests.some((request) => request.status === "Pending")
+        }
+        className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-red-600 px-5 py-3 font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        {submittingDeletion ? (
+          <Loader2 size={18} className="animate-spin" />
+        ) : (
+          <Trash2 size={18} />
+        )}
+
+        {submittingDeletion
+          ? "Submitting Request..."
+          : "Submit Deletion Request"}
+      </button>
+    </>
+  )}
+
+  <div className="mt-7 border-t border-slate-200 pt-5">
+    <h3 className="mb-4 font-bold text-slate-900">
+      Deletion Request History
+    </h3>
+
+    {loadingDeletion ? (
+      <div className="flex justify-center py-6">
+        <Loader2 className="animate-spin text-violet-600" size={24} />
+      </div>
+    ) : deletionRequests.length === 0 ? (
+      <div className="rounded-xl bg-slate-50 p-5 text-center">
+        <Clock className="mx-auto mb-2 text-slate-400" size={24} />
+        <p className="text-sm text-slate-500">
+          No deletion requests found.
+        </p>
+      </div>
+    ) : (
+      <div className="space-y-3">
+        {deletionRequests.map((request) => (
+          <div
+            key={request._id}
+            className="rounded-xl border border-slate-200 p-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-sm font-semibold text-slate-800">
+                Deletion Request
+              </span>
+
+              <span
+                className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                  request.status === "Pending"
+                    ? "bg-amber-100 text-amber-700"
+                    : request.status === "Approved"
+                    ? "bg-blue-100 text-blue-700"
+                    : request.status === "Completed"
+                    ? "bg-emerald-100 text-emerald-700"
+                    : request.status === "Rejected"
+                    ? "bg-red-100 text-red-700"
+                    : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                {request.status}
+              </span>
+            </div>
+
+            <p className="mt-3 text-sm text-slate-600">
+              <span className="font-semibold">Reason:</span>{" "}
+              {request.reason}
+            </p>
+
+            <p className="mt-2 text-xs text-slate-400">
+              Submitted:{" "}
+              {new Date(request.createdAt).toLocaleString()}
+            </p>
+
+            {request.reviewNote && (
+              <p className="mt-2 text-sm text-slate-600">
+                <span className="font-semibold">Review note:</span>{" "}
+                {request.reviewNote}
+              </p>
+            )}
+
+            {request.status === "Pending" && isWorkspaceOwner && (
+              <button
+                type="button"
+                onClick={() => handleCancelDeletionRequest(request._id)}
+                disabled={cancellingDeletionId === request._id}
+                className="mt-4 flex items-center gap-2 rounded-lg border border-red-200 px-4 py-2 text-sm font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50"
+              >
+                {cancellingDeletionId === request._id ? (
+                  <Loader2 size={16} className="animate-spin" />
+                ) : (
+                  <X size={16} />
+                )}
+
+                Cancel Request
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+    )}
+  </div>
+</div>
+{/* AUDIT LOGS */}
+<div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+  <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+    <div className="flex items-center gap-3">
+      <div className="rounded-xl bg-violet-100 p-3 text-violet-700">
+        <Activity size={22} />
+      </div>
+
+      <div>
+        <h2 className="font-bold text-slate-900">
+          Audit Logs
+        </h2>
+        <p className="text-sm text-slate-500">
+          Track workspace activities and team actions.
+        </p>
+      </div>
+    </div>
+
+    <button
+      type="button"
+      onClick={() =>
+        loadAuditLogs(
+          workspaceId,
+          auditPage,
+          auditActionFilter
+        )
+      }
+      disabled={loadingAuditLogs}
+      className="flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+    >
+      <RefreshCw
+        size={16}
+        className={loadingAuditLogs ? "animate-spin" : ""}
+      />
+      Refresh
+    </button>
+  </div>
+
+  {/* FILTER */}
+  <div className="mb-5 flex flex-col gap-3 sm:flex-row">
+    <div className="flex flex-1 items-center gap-2 rounded-xl border border-slate-200 px-3">
+      <Filter size={17} className="shrink-0 text-slate-400" />
+
+      <select
+        value={auditActionFilter}
+        onChange={(event) => {
+          const action = event.target.value;
+          setAuditActionFilter(action);
+          loadAuditLogs(workspaceId, 1, action);
+        }}
+        className="w-full bg-transparent py-3 text-sm text-slate-700 outline-none"
+      >
+        <option value="">All Activities</option>
+        <option value="WORKSPACE_CREATED">Workspace Created</option>
+        <option value="WORKSPACE_UPDATED">Workspace Updated</option>
+        <option value="AI_USAGE_LIMITS_UPDATED">AI Limits Updated</option>
+        <option value="TEAM_MEMBER_INVITED">Team Member Invited</option>
+        <option value="TEAM_INVITATION_ACCEPTED">Invitation Accepted</option>
+        <option value="TEAM_MEMBER_REMOVED">Team Member Removed</option>
+        <option value="KNOWLEDGE_CREATED">Knowledge Created</option>
+        <option value="KNOWLEDGE_FILE_UPLOADED">File Uploaded</option>
+        <option value="KNOWLEDGE_WEBSITE_IMPORTED">Website Imported</option>
+        <option value="KNOWLEDGE_UPDATED">Knowledge Updated</option>
+        <option value="KNOWLEDGE_DELETED">Knowledge Deleted</option>
+        <option value="CHATBOT_CONFIG_CREATED">Chatbot Created</option>
+        <option value="CHATBOT_CONFIG_UPDATED">Chatbot Updated</option>
+        <option value="CHATBOT_AVATAR_UPLOADED">Avatar Uploaded</option>
+        <option value="WORKSPACE_DELETION_REQUESTED">Deletion Requested</option>
+        <option value="WORKSPACE_DELETION_REQUEST_CANCELLED">Deletion Cancelled</option>
+      </select>
+    </div>
+
+    <div className="flex items-center rounded-xl bg-slate-50 px-4 py-3 text-sm text-slate-600">
+      <span className="font-semibold text-slate-900">
+        {auditPagination.total}
+      </span>
+      <span className="ml-2">Total Activities</span>
+    </div>
+  </div>
+
+  {/* LOG LIST */}
+  {loadingAuditLogs ? (
+    <div className="flex justify-center py-12">
+      <Loader2
+        size={28}
+        className="animate-spin text-violet-600"
+      />
+    </div>
+  ) : auditLogs.length === 0 ? (
+    <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-10 text-center">
+      <Activity
+        size={32}
+        className="mx-auto mb-3 text-slate-400"
+      />
+
+      <p className="font-semibold text-slate-700">
+        No audit activities found
+      </p>
+
+      <p className="mt-1 text-sm text-slate-500">
+        Workspace activities will appear here when recorded.
+      </p>
+    </div>
+  ) : (
+    <div className="space-y-3">
+      {auditLogs.map((log) => {
+        const actor =
+          log.actorId?.fullName ||
+          log.actorId?.email ||
+          "System";
+
+        const actionLabel = (log.action || "")
+          .replaceAll("_", " ")
+          .toLowerCase()
+          .replace(/\b\w/g, (char) => char.toUpperCase());
+
+        return (
+          <div
+            key={log._id}
+            className="rounded-xl border border-slate-200 p-4 transition hover:border-violet-200 hover:bg-violet-50/30"
+          >
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div className="flex min-w-0 items-start gap-3">
+                <div className="rounded-xl bg-violet-100 p-2.5 text-violet-700">
+                  <Activity size={18} />
+                </div>
+
+                <div className="min-w-0">
+                  <h3 className="font-semibold text-slate-800">
+                    {actionLabel}
+                  </h3>
+
+                  <p className="mt-1 text-sm leading-6 text-slate-600">
+                    {log.description}
+                  </p>
+
+                  <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs text-slate-500">
+                    <span>
+                      User:{" "}
+                      <strong className="font-semibold text-slate-700">
+                        {actor}
+                      </strong>
+                    </span>
+
+                    {log.actorId?.email && (
+                      <span>{log.actorId.email}</span>
+                    )}
+
+                    <span>
+                      Resource:{" "}
+                      <strong className="text-slate-700">
+                        {log.resource || "General"}
+                      </strong>
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <span className="shrink-0 text-xs text-slate-400">
+                {log.createdAt
+                  ? new Date(log.createdAt).toLocaleString("en-IN", {
+                      dateStyle: "medium",
+                      timeStyle: "short",
+                    })
+                  : "Date unavailable"}
+              </span>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  )}
+
+  {/* PAGINATION */}
+  <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-5">
+    <p className="text-sm text-slate-500">
+      Page {auditPage} of {auditPagination.totalPages}
+    </p>
+
+    <div className="flex items-center gap-2">
+      <button
+        type="button"
+        onClick={() =>
+          loadAuditLogs(
+            workspaceId,
+            auditPage - 1,
+            auditActionFilter
+          )
+        }
+        disabled={
+          loadingAuditLogs ||
+          !auditPagination.hasPrevPage
+        }
+        className="flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        <ChevronLeft size={16} />
+        Previous
+      </button>
+
+      <button
+        type="button"
+        onClick={() =>
+          loadAuditLogs(
+            workspaceId,
+            auditPage + 1,
+            auditActionFilter
+          )
+        }
+        disabled={
+          loadingAuditLogs ||
+          !auditPagination.hasNextPage
+        }
+        className="flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        Next
+        <ChevronRight size={16} />
+      </button>
+    </div>
+  </div>
 </div>
           {/* GENERAL SETTINGS */}
           <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">

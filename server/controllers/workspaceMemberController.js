@@ -1,6 +1,6 @@
 
 const mongoose = require("mongoose");
-
+const createAuditLog = require("../utils/createAuditLog");
 const WorkspaceMember = require("../models/WorkspaceMember");
 const Workspace = require("../models/Workspace");
 const User = require("../models/User");
@@ -108,7 +108,19 @@ const inviteMember = async (req, res) => {
       status: "Pending",
       invitedBy: req.user._id,
     });
-
+await createAuditLog({
+  workspaceId,
+  actorId: req.user._id,
+  action: "TEAM_MEMBER_INVITED",
+  resource: "WorkspaceMember",
+  resourceId: member._id,
+  description: `A team invitation was sent to ${normalizedEmail}`,
+  metadata: {
+    invitedEmail: normalizedEmail,
+    role: memberRole,
+  },
+  req,
+});
     return res.status(201).json({
       success: true,
       message: "Team member invited successfully",
@@ -215,6 +227,18 @@ const acceptInvitation = async (req, res) => {
 
     invitation.status = "Active";
     await invitation.save();
+    await createAuditLog({
+  workspaceId,
+  actorId: req.user._id,
+  action: "TEAM_INVITATION_ACCEPTED",
+  resource: "WorkspaceMember",
+  resourceId: invitation._id,
+  description: "A team member accepted their workspace invitation",
+  metadata: {
+    role: invitation.role,
+  },
+  req,
+});
 
     return res.status(200).json({
       success: true,
@@ -299,7 +323,19 @@ const removeMember = async (req, res) => {
     await WorkspaceMember.deleteOne({
       _id: member._id,
     });
-
+await createAuditLog({
+  workspaceId,
+  actorId: req.user._id,
+  action: "TEAM_MEMBER_REMOVED",
+  resource: "WorkspaceMember",
+  resourceId: member._id,
+  description: "A team member was removed from the workspace",
+  metadata: {
+    removedUserId: member.userId,
+    role: member.role,
+  },
+  req,
+});
     return res.status(200).json({
       success: true,
       message:
