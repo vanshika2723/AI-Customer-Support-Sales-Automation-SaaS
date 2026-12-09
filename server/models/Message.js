@@ -19,7 +19,7 @@ const messageSchema = new mongoose.Schema(
 
     senderType: {
       type: String,
-      enum: ["customer", "ai", "agent", "system"],
+      enum: ["customer", "ai", "agent", "system", "internal"],
       required: true,
     },
 
@@ -36,6 +36,7 @@ const messageSchema = new mongoose.Schema(
       maxlength: 5000,
     },
 
+    // Knowledge sources for AI responses
     sources: [
       {
         title: {
@@ -49,7 +50,18 @@ const messageSchema = new mongoose.Schema(
       },
     ],
 
+    isFallback: {
+      type: Boolean,
+      default: false,
+    },
+
     isRead: {
+      type: Boolean,
+      default: false,
+    },
+
+    // Internal notes are visible only to workspace team members
+    isInternal: {
       type: Boolean,
       default: false,
     },
@@ -57,24 +69,27 @@ const messageSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-// Conversation-wise chronological message retrieval
 messageSchema.index({
   conversationId: 1,
   createdAt: 1,
 });
 
-// Workspace-wise message retrieval
 messageSchema.index({
   workspaceId: 1,
   conversationId: 1,
   createdAt: 1,
 });
 
-// Unread messages filtering
 messageSchema.index({
   workspaceId: 1,
   isRead: 1,
   createdAt: -1,
+});
+
+messageSchema.index({
+  conversationId: 1,
+  isInternal: 1,
+  createdAt: 1,
 });
 
 const Message = mongoose.model("Message", messageSchema);

@@ -21,12 +21,40 @@ const chatbotConfigSchema = new mongoose.Schema(
     welcomeMessage: {
       type: String,
       default: "Hi! How can I help you today?",
+      trim: true,
       maxlength: 500,
     },
 
     primaryColor: {
       type: String,
       default: "#7C3AED",
+      match: /^#[0-9A-Fa-f]{6}$/,
+    },
+
+    // Chatbot avatar image URL
+    avatarUrl: {
+      type: String,
+      default: "",
+      trim: true,
+      maxlength: 1000,
+    },
+
+    // Suggested questions displayed in chatbot
+    suggestedQuestions: {
+      type: [
+        {
+          type: String,
+          trim: true,
+          maxlength: 150,
+        },
+      ],
+      default: [],
+      validate: {
+        validator: (questions) =>
+          questions.length <= 5 &&
+          questions.every((question) => question.length > 0),
+        message: "Maximum 5 non-empty suggested questions are allowed.",
+      },
     },
 
     position: {
@@ -50,6 +78,11 @@ const chatbotConfigSchema = new mongoose.Schema(
       type: String,
       default: "We are currently unavailable. Please leave a message.",
       maxlength: 500,
+    },
+
+    isConfigured: {
+      type: Boolean,
+      default: false,
     },
   },
   { timestamps: true }

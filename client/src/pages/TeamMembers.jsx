@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
+
 import API from "../services/api";
 
 const TeamMembers = () => {
@@ -32,6 +33,19 @@ const TeamMembers = () => {
   const [success, setSuccess] = useState("");
   const [showInvite, setShowInvite] = useState(false);
 
+  // NORMALIZE WORKSPACE RESPONSE
+  const normalizeWorkspace = (item) => {
+    const workspace =
+      item.workspace ||
+      item.workspaceId ||
+      item;
+
+    return {
+      ...workspace,
+      role: item.role || workspace.role || "Member",
+    };
+  };
+
   // FETCH WORKSPACES
   const fetchWorkspaces = async () => {
     try {
@@ -39,20 +53,20 @@ const TeamMembers = () => {
       setError("");
 
       const response = await API.get("/workspaces");
-      const workspaceList = response.data.workspaces || [];
+
+      const workspaceList = (
+        response.data.workspaces || []
+      ).map(normalizeWorkspace);
 
       setWorkspaces(workspaceList);
 
       if (workspaceList.length > 0) {
         setWorkspaceId((current) => {
-          if (
-            current &&
-            workspaceList.some((item) => item._id === current)
-          ) {
-            return current;
-          }
+          const exists = workspaceList.some(
+            (item) => item._id === current
+          );
 
-          return workspaceList[0]._id;
+          return exists ? current : workspaceList[0]._id;
         });
       } else {
         setWorkspaceId("");
@@ -60,7 +74,8 @@ const TeamMembers = () => {
       }
     } catch (err) {
       setError(
-        err.response?.data?.message || "Failed to load workspaces"
+        err.response?.data?.message ||
+          "Failed to load workspaces"
       );
     } finally {
       setLoading(false);
@@ -78,13 +93,17 @@ const TeamMembers = () => {
       setMembersLoading(true);
       setError("");
 
-      const response = await API.get(`/workspace-members/${id}`);
+      const response = await API.get(
+        `/workspace-members/${id}`
+      );
 
       setMembers(response.data.members || []);
     } catch (err) {
       setError(
-        err.response?.data?.message || "Failed to load team members"
+        err.response?.data?.message ||
+          "Failed to load team members"
       );
+
       setMembers([]);
     } finally {
       setMembersLoading(false);
@@ -107,11 +126,25 @@ const TeamMembers = () => {
     }
   };
 
+  // REFRESH ALL TEAM DATA
+  const refreshTeam = async () => {
+    setSuccess("");
+    setError("");
+
+    await Promise.all([
+      fetchMembers(workspaceId),
+      fetchInvitations(),
+    ]);
+  };
+
   // ACCEPT INVITATION
   const handleAcceptInvitation = async (invitation) => {
     const id = invitation.workspaceId?._id;
 
-    if (!id) return;
+    if (!id) {
+      setError("Unable to identify invitation workspace.");
+      return;
+    }
 
     try {
       setAcceptingId(id);
@@ -199,20 +232,23 @@ const TeamMembers = () => {
   };
 
   // REMOVE MEMBER
-  const handleRemove = async (memberId) => {
+  const handleRemove = async (member) => {
+    const memberName =
+      member.userId?.fullName || "this team member";
+
     const confirmed = window.confirm(
-      "Are you sure you want to remove this team member?"
+      `Are you sure you want to remove ${memberName}?\n\nTheir assigned leads and conversations will become unassigned.`
     );
 
     if (!confirmed) return;
 
     try {
-      setRemovingId(memberId);
+      setRemovingId(member._id);
       setError("");
       setSuccess("");
 
       const response = await API.delete(
-        `/workspace-members/${workspaceId}/${memberId}`
+        `/workspace-members/${workspaceId}/${member._id}`
       );
 
       setSuccess(
@@ -240,7 +276,6 @@ const TeamMembers = () => {
     (member) => member.status === "Pending"
   ).length;
 
-  // ROLE-BASED PERMISSIONS
   const selectedWorkspace = workspaces.find(
     (workspace) => workspace._id === workspaceId
   );
@@ -261,7 +296,6 @@ const TeamMembers = () => {
 
   return (
     <div className="space-y-7">
-
       {/* HEADER */}
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div className="flex items-center gap-3">
@@ -280,20 +314,34 @@ const TeamMembers = () => {
           </div>
         </div>
 
-        {isOwner && (
+        <div className="flex flex-wrap gap-2">
           <button
-            onClick={() => {
-              setError("");
-              setSuccess("");
-              setShowInvite(true);
-            }}
-            disabled={!workspaceId}
-            className="flex items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50"
+            onClick={refreshTeam}
+            disabled={membersLoading}
+            className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
-            <UserPlus size={18} />
-            Invite Member
+            <RefreshCw
+              size={17}
+              className={membersLoading ? "animate-spin" : ""}
+            />
+            Refresh
           </button>
-        )}
+
+          {isOwner && (
+            <button
+              onClick={() => {
+                setError("");
+                setSuccess("");
+                setShowInvite(true);
+              }}
+              disabled={!workspaceId}
+              className="flex items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <UserPlus size={18} />
+              Invite Member
+            </button>
+          )}
+        </div>
       </div>
 
       {/* ERROR MESSAGE */}
@@ -315,15 +363,20 @@ const TeamMembers = () => {
       {/* PENDING INVITATIONS */}
       {invitations.length > 0 && (
         <div className="rounded-2xl border border-violet-200 bg-white p-5 shadow-sm">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900">
+                Pending Invitations
+              </h2>
 
-          <div className="mb-4">
-            <h2 className="text-lg font-bold text-slate-900">
-              Pending Invitations
-            </h2>
+              <p className="mt-1 text-sm text-slate-500">
+                You have been invited to join these workspaces.
+              </p>
+            </div>
 
-            <p className="mt-1 text-sm text-slate-500">
-              You have been invited to join these workspaces.
-            </p>
+            <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-bold text-amber-700">
+              {invitations.length} Pending
+            </span>
           </div>
 
           <div className="space-y-3">
@@ -391,7 +444,11 @@ const TeamMembers = () => {
 
         <select
           value={workspaceId}
-          onChange={(e) => setWorkspaceId(e.target.value)}
+          onChange={(e) => {
+            setWorkspaceId(e.target.value);
+            setError("");
+            setSuccess("");
+          }}
           className="w-full max-w-md rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none transition focus:border-violet-500 focus:ring-2 focus:ring-violet-100"
         >
           {workspaces.length === 0 && (
@@ -399,10 +456,7 @@ const TeamMembers = () => {
           )}
 
           {workspaces.map((workspace) => (
-            <option
-              key={workspace._id}
-              value={workspace._id}
-            >
+            <option key={workspace._id} value={workspace._id}>
               {workspace.name} ({workspace.role || "Member"})
             </option>
           ))}
@@ -438,7 +492,6 @@ const TeamMembers = () => {
         <>
           {/* STATISTICS */}
           <div className="grid gap-4 sm:grid-cols-3">
-
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
               <div className="flex items-center justify-between">
                 <p className="text-sm text-slate-500">
@@ -480,12 +533,10 @@ const TeamMembers = () => {
                 {pendingCount}
               </p>
             </div>
-
           </div>
 
           {/* MEMBERS TABLE */}
           <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-
             <div className="flex flex-col justify-between gap-3 border-b border-slate-100 p-5 sm:flex-row sm:items-center">
               <div>
                 <h2 className="font-bold text-slate-900">
@@ -496,20 +547,6 @@ const TeamMembers = () => {
                   Members and their invitation status
                 </p>
               </div>
-
-              <button
-                onClick={() => fetchMembers(workspaceId)}
-                disabled={membersLoading}
-                className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
-              >
-                <RefreshCw
-                  size={16}
-                  className={
-                    membersLoading ? "animate-spin" : ""
-                  }
-                />
-                Refresh
-              </button>
             </div>
 
             {membersLoading ? (
@@ -537,7 +574,6 @@ const TeamMembers = () => {
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[650px] text-left">
-
                   <thead className="bg-slate-50 text-xs uppercase tracking-wider text-slate-500">
                     <tr>
                       <th className="px-6 py-4 font-semibold">
@@ -570,7 +606,6 @@ const TeamMembers = () => {
                       >
                         <td className="px-6 py-4">
                           <div className="flex items-center gap-3">
-
                             <div className="flex h-10 w-10 items-center justify-center rounded-full bg-violet-100 font-bold text-violet-700">
                               {member.userId?.fullName
                                 ?.charAt(0)
@@ -588,7 +623,6 @@ const TeamMembers = () => {
                                   "Email unavailable"}
                               </p>
                             </div>
-
                           </div>
                         </td>
 
@@ -624,11 +658,9 @@ const TeamMembers = () => {
 
                         <td className="px-6 py-4 text-right">
                           {isOwner &&
-                            member.role !== "Owner" && (
+                            member.role === "Support Agent" && (
                               <button
-                                onClick={() =>
-                                  handleRemove(member._id)
-                                }
+                                onClick={() => handleRemove(member)}
                                 disabled={
                                   removingId === member._id
                                 }
@@ -649,7 +681,6 @@ const TeamMembers = () => {
                       </tr>
                     ))}
                   </tbody>
-
                 </table>
               </div>
             )}
@@ -660,9 +691,7 @@ const TeamMembers = () => {
       {/* INVITE MODAL */}
       {showInvite && isOwner && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 p-4">
-
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
-
             <div className="mb-6 flex items-center justify-between">
               <div>
                 <h2 className="text-xl font-bold text-slate-900">
@@ -683,10 +712,7 @@ const TeamMembers = () => {
               </button>
             </div>
 
-            <form
-              onSubmit={handleInvite}
-              className="space-y-5"
-            >
+            <form onSubmit={handleInvite} className="space-y-5">
               <div>
                 <label className="mb-2 block text-sm font-semibold text-slate-700">
                   Email Address
@@ -746,7 +772,6 @@ const TeamMembers = () => {
                 </button>
               </div>
             </form>
-
           </div>
         </div>
       )}

@@ -3,6 +3,7 @@ import { Routes, Route, Navigate } from "react-router-dom";
 
 import Login from "./pages/Login";
 import Register from "./pages/Register";
+import VerifyEmail from "./pages/VerifyEmail";
 import Dashboard from "./pages/Dashboard";
 import Inbox from "./pages/Inbox";
 import Knowledge from "./pages/Knowledge";
@@ -25,6 +26,9 @@ function App() {
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
       </Route>
+
+      {/* Email Verification Route */}
+      <Route path="/verify-email" element={<VerifyEmail />} />
 
       {/* Public Chatbot Embed Route */}
       <Route path="/embed" element={<Embed />} />

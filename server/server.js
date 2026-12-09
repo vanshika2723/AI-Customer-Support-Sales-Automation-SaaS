@@ -1,10 +1,12 @@
 
+require("dotenv").config();
+
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
-const dotenv = require("dotenv");
 
 const connectDB = require("./config/db");
+
 const authRoutes = require("./routes/authRoutes");
 const userRoutes = require("./routes/userRoutes");
 const workspaceRoutes = require("./routes/workspaceRoutes");
@@ -16,12 +18,11 @@ const conversationRoutes = require("./routes/conversationRoutes");
 const leadRoutes = require("./routes/leadRoutes");
 const analyticsRoutes = require("./routes/analyticsRoutes");
 const chatbotConfigRoutes = require("./routes/chatbotConfigRoutes");
+
 const {
   notFound,
   errorHandler,
 } = require("./middleware/errorMiddleware");
-
-dotenv.config();
 
 const app = express();
 
@@ -41,7 +42,6 @@ const allowedOrigins = [
 app.use(
   cors({
     origin: (origin, callback) => {
-      // Allow requests without Origin (Postman, server-to-server)
       if (!origin) {
         return callback(null, true);
       }
@@ -57,6 +57,7 @@ app.use(
     allowedHeaders: ["Content-Type", "Authorization"],
   })
 );
+
 // BODY PARSING
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));
@@ -193,11 +194,13 @@ app.get("/", (req, res) => {
     message: "VIRELEO Assist API is running!",
   });
 });
+
 // 404 NOT FOUND MIDDLEWARE
 app.use(notFound);
 
 // CENTRALIZED ERROR HANDLER
 app.use(errorHandler);
+
 // START SERVER
 const startServer = async () => {
   try {

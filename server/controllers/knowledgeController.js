@@ -1,18 +1,18 @@
 
 const mongoose = require("mongoose");
-
+const { extractWebsiteText } = require("../utils/websiteTextExtractor");
 const KnowledgeItem = require("../models/KnowledgeItem");
 const KnowledgeChunk = require("../models/KnowledgeChunk");
 const WorkspaceMember = require("../models/WorkspaceMember");
+const { generateEmbedding } = require("../utils/gemini");
+const { extractTextFromFile } = require("../utils/fileTextExtractor");
 
 const ALLOWED_SOURCE_TYPES = ["faq", "article", "file", "website"];
 const MAX_TITLE_LENGTH = 200;
 const MAX_CONTENT_LENGTH = 100000;
 
-// Check MongoDB ObjectId
 const isValidId = (id) => mongoose.Types.ObjectId.isValid(id);
 
-// Check workspace access
 const checkWorkspaceAccess = async (workspaceId, userId) => {
   return await WorkspaceMember.findOne({
     workspaceId,
@@ -32,9 +32,7 @@ const splitIntoChunks = (content, chunkSize = 150, overlap = 25) => {
     const end = Math.min(start + chunkSize, words.length);
     const chunk = words.slice(start, end).join(" ").trim();
 
-    if (chunk) {
-      chunks.push(chunk);
-    }
+    if (chunk) chunks.push(chunk);
 
     if (end >= words.length) break;
 
@@ -45,30 +43,91 @@ const splitIntoChunks = (content, chunkSize = 150, overlap = 25) => {
 };
 
 // Create or refresh knowledge chunks
+
+// Create or refresh knowledge chunks with Gemini embeddings
 const syncKnowledgeChunks = async (knowledge) => {
-  await KnowledgeChunk.deleteMany({
+  const filter = {
     knowledgeItemId: knowledge._id,
     workspaceId: knowledge.workspaceId,
-  });
+  };
 
-  if (!knowledge.active) return;
+  // Inactive knowledge should not be available for AI retrieval
+  if (!knowledge.active) {
+    await KnowledgeChunk.deleteMany(filter);
+    return;
+  }
 
   const chunks = splitIntoChunks(knowledge.content);
 
-  if (chunks.length === 0) return;
+  if (!chunks.length) {
+    await KnowledgeChunk.deleteMany(filter);
+    return;
+  }
 
-  const chunkDocuments = chunks.map((chunkText, index) => ({
-    workspaceId: knowledge.workspaceId,
-    knowledgeItemId: knowledge._id,
-    chunkText,
-    metadata: {
-      sourceTitle: knowledge.title,
-      sourceType: knowledge.sourceType,
-      chunkIndex: index,
-    },
-  }));
+  const chunkDocuments = [];
+
+  // Generate embeddings before replacing existing chunks.
+  // This preserves old chunks if Gemini embedding generation fails.
+  for (let index = 0; index < chunks.length; index++) {
+    const chunkText = chunks[index];
+
+    const embedding = await generateEmbedding(
+      chunkText,
+      "RETRIEVAL_DOCUMENT",
+      knowledge.title
+    );
+
+    chunkDocuments.push({
+      workspaceId: knowledge.workspaceId,
+      knowledgeItemId: knowledge._id,
+      chunkText,
+      embedding,
+      metadata: {
+        sourceTitle: knowledge.title,
+        sourceType: knowledge.sourceType,
+        chunkIndex: index,
+      },
+    });
+  }
+
+  // Replace old chunks only after all embeddings are generated
+  await KnowledgeChunk.deleteMany(filter);
 
   await KnowledgeChunk.insertMany(chunkDocuments);
+
+  console.log(
+    `Knowledge embeddings generated: ${chunkDocuments.length} chunks`
+  );
+};
+
+
+// Shared knowledge creation helper
+const createKnowledgeRecord = async ({
+  workspaceId,
+  title,
+  content,
+  sourceType,
+}) => {
+  const knowledge = await KnowledgeItem.create({
+    workspaceId,
+    title,
+    content,
+    sourceType,
+  });
+
+  try {
+    await syncKnowledgeChunks(knowledge);
+    return knowledge;
+  } catch (error) {
+    await KnowledgeChunk.deleteMany({
+      knowledgeItemId: knowledge._id,
+      workspaceId,
+    });
+
+    await KnowledgeItem.findByIdAndDelete(knowledge._id);
+
+    throw error;
+  }
 };
 
 // CREATE KNOWLEDGE
@@ -131,25 +190,12 @@ const createKnowledge = async (req, res) => {
       });
     }
 
-    const knowledge = await KnowledgeItem.create({
+    const knowledge = await createKnowledgeRecord({
       workspaceId,
       title: title.trim(),
       content: content.trim(),
       sourceType: selectedSourceType,
     });
-
-    try {
-      await syncKnowledgeChunks(knowledge);
-    } catch (chunkError) {
-      await KnowledgeChunk.deleteMany({
-        knowledgeItemId: knowledge._id,
-        workspaceId,
-      });
-
-      await KnowledgeItem.findByIdAndDelete(knowledge._id);
-
-      throw chunkError;
-    }
 
     return res.status(201).json({
       success: true,
@@ -162,6 +208,168 @@ const createKnowledge = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to create knowledge",
+    });
+  }
+};
+
+// UPLOAD PDF / TXT KNOWLEDGE
+const uploadKnowledge = async (req, res) => {
+  try {
+    const { workspaceId, title } = req.body;
+
+    if (!req.file) {
+      return res.status(400).json({
+        success: false,
+        message: "Please select a PDF or TXT file",
+      });
+    }
+
+    if (!workspaceId || !isValidId(workspaceId)) {
+      return res.status(400).json({
+        success: false,
+        message: "A valid Workspace ID is required",
+      });
+    }
+
+    const membership = await checkWorkspaceAccess(
+      workspaceId,
+      req.user._id
+    );
+
+    if (!membership) {
+      return res.status(403).json({
+        success: false,
+        message: "Workspace access denied",
+      });
+    }
+
+    const extractedContent = await extractTextFromFile(req.file);
+
+    const originalTitle = req.file.originalname
+      .replace(/\.[^/.]+$/, "")
+      .trim();
+
+    const knowledgeTitle =
+      typeof title === "string" && title.trim()
+        ? title.trim()
+        : originalTitle;
+
+    if (
+      !knowledgeTitle ||
+      knowledgeTitle.length > MAX_TITLE_LENGTH
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: `Title must contain 1-${MAX_TITLE_LENGTH} characters`,
+      });
+    }
+
+    if (extractedContent.length > MAX_CONTENT_LENGTH) {
+      return res.status(400).json({
+        success: false,
+        message: `Extracted content cannot exceed ${MAX_CONTENT_LENGTH} characters`,
+      });
+    }
+
+    const knowledge = await createKnowledgeRecord({
+      workspaceId,
+      title: knowledgeTitle,
+      content: extractedContent,
+      sourceType: "file",
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "File uploaded and knowledge chunks created successfully",
+      knowledge,
+    });
+  } catch (error) {
+    console.error("Upload Knowledge Error:", error.message);
+
+    if (
+      error.message.includes("No readable text") ||
+      error.message.includes("Only PDF and TXT") ||
+      error.message.includes("exceeds the 100,000")
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to upload knowledge file",
+    });
+  }
+};
+
+// IMPORT WEBSITE KNOWLEDGE
+const importWebsiteKnowledge = async (req, res) => {
+  try {
+    const { workspaceId, websiteUrl, title } = req.body;
+
+    if (!workspaceId || !isValidId(workspaceId)) {
+      return res.status(400).json({
+        success: false,
+        message: "A valid Workspace ID is required",
+      });
+    }
+
+    if (typeof websiteUrl !== "string" || !websiteUrl.trim()) {
+      return res.status(400).json({
+        success: false,
+        message: "Website URL is required",
+      });
+    }
+
+    if (
+      title !== undefined &&
+      (typeof title !== "string" ||
+        !title.trim() ||
+        title.trim().length > MAX_TITLE_LENGTH)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: `Title must contain 1-${MAX_TITLE_LENGTH} characters`,
+      });
+    }
+
+    const membership = await checkWorkspaceAccess(
+      workspaceId,
+      req.user._id
+    );
+
+    if (!membership) {
+      return res.status(403).json({
+        success: false,
+        message: "Workspace access denied",
+      });
+    }
+
+    const extracted = await extractWebsiteText(websiteUrl.trim());
+
+    const knowledgeTitle = title?.trim() || extracted.title;
+
+    const knowledge = await createKnowledgeRecord({
+      workspaceId,
+      title: knowledgeTitle.slice(0, MAX_TITLE_LENGTH),
+      content: extracted.content,
+      sourceType: "website",
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Website imported and AI knowledge chunks created successfully",
+      knowledge,
+      sourceUrl: extracted.url,
+    });
+  } catch (error) {
+    console.error("Website Import Error:", error.message);
+
+    return res.status(400).json({
+      success: false,
+      message: error.message || "Failed to import website",
     });
   }
 };
@@ -296,7 +504,6 @@ const updateKnowledge = async (req, res) => {
     }
 
     await knowledge.save();
-
     await syncKnowledgeChunks(knowledge);
 
     return res.status(200).json({
@@ -370,6 +577,8 @@ const deleteKnowledge = async (req, res) => {
 
 module.exports = {
   createKnowledge,
+  uploadKnowledge,
+  importWebsiteKnowledge,
   getKnowledge,
   updateKnowledge,
   deleteKnowledge,

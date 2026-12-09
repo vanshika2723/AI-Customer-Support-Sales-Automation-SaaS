@@ -24,6 +24,20 @@ const conversationSchema = new mongoose.Schema(
       default: "",
     },
 
+    customerPhone: {
+      type: String,
+      trim: true,
+      maxlength: 20,
+      default: "",
+    },
+
+    leadId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Lead",
+      default: null,
+      index: true,
+    },
+
     status: {
       type: String,
       enum: ["Open", "Pending", "Resolved", "Closed"],
@@ -37,12 +51,11 @@ const conversationSchema = new mongoose.Schema(
       default: null,
     },
 
-    source: {
-      type: String,
-      enum: ["website", "dashboard", "other"],
-      default: "website",
-    },
-
+source: {
+  type: String,
+  enum: ["website", "chatbot", "dashboard", "other"],
+  default: "website",
+},
     lastMessage: {
       type: String,
       trim: true,
@@ -57,24 +70,26 @@ const conversationSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-// Workspace conversation filtering and recent activity sorting
 conversationSchema.index({
   workspaceId: 1,
   status: 1,
   lastMessageAt: -1,
 });
 
-// Assigned agent conversation filtering
 conversationSchema.index({
   workspaceId: 1,
   assignedTo: 1,
   lastMessageAt: -1,
 });
 
-// Workspace conversation history sorting
 conversationSchema.index({
   workspaceId: 1,
   createdAt: -1,
+});
+
+conversationSchema.index({
+  workspaceId: 1,
+  leadId: 1,
 });
 
 const Conversation = mongoose.model(

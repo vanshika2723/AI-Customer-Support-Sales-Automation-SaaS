@@ -1,12 +1,13 @@
 
 const jwt = require("jsonwebtoken");
+const mongoose = require("mongoose");
 const User = require("../models/User");
 
 const protect = async (req, res, next) => {
   try {
     const jwtSecret = process.env.JWT_SECRET;
 
-    // Check server configuration
+    // Validate JWT configuration
     if (!jwtSecret || jwtSecret.length < 32) {
       console.error("JWT_SECRET is missing or too short.");
 
@@ -16,10 +17,13 @@ const protect = async (req, res, next) => {
       });
     }
 
+    // Validate Authorization header
     const authorization = req.headers.authorization;
 
-    // Validate Bearer token
-    if (!authorization || !authorization.startsWith("Bearer ")) {
+    if (
+      !authorization ||
+      !authorization.startsWith("Bearer ")
+    ) {
       return res.status(401).json({
         success: false,
         message: "Not authorized. Please login.",
@@ -35,20 +39,27 @@ const protect = async (req, res, next) => {
       });
     }
 
-    // Verify JWT
+    // Verify JWT using only the expected algorithm
     const decoded = jwt.verify(token, jwtSecret, {
       algorithms: ["HS256"],
     });
 
-    if (!decoded.id) {
+    // Validate token payload
+    if (
+      !decoded ||
+      typeof decoded.id !== "string" ||
+      !mongoose.isValidObjectId(decoded.id)
+    ) {
       return res.status(401).json({
         success: false,
         message: "Invalid authentication token.",
       });
     }
 
-    // Verify user still exists
-    const user = await User.findById(decoded.id).select("-password");
+    // Fetch user and exclude sensitive fields
+    const user = await User.findById(decoded.id).select(
+      "-password -emailVerificationToken -emailVerificationExpires"
+    );
 
     if (!user) {
       return res.status(401).json({
@@ -57,6 +68,16 @@ const protect = async (req, res, next) => {
       });
     }
 
+    // Require verified email
+    if (user.isEmailVerified !== true) {
+      return res.status(403).json({
+        success: false,
+        requiresEmailVerification: true,
+        message: "Please verify your email before accessing this resource.",
+      });
+    }
+
+    // Attach authenticated user
     req.user = user;
 
     return next();

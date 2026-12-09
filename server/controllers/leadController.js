@@ -2,6 +2,8 @@
 const mongoose = require("mongoose");
 
 const Lead = require("../models/Lead");
+const Conversation = require("../models/Conversation");
+const Message = require("../models/Message");
 const WorkspaceMember = require("../models/WorkspaceMember");
 
 const ALLOWED_SOURCES = ["chatbot", "website", "manual", "other"];
@@ -18,7 +20,7 @@ const MAX_NAME_LENGTH = 100;
 const MAX_EMAIL_LENGTH = 254;
 const MAX_PHONE_LENGTH = 20;
 const MAX_COMPANY_LENGTH = 150;
-const MAX_NOTES_LENGTH = 5000;
+const MAX_NOTES_LENGTH = 2000;
 
 const isValidId = (id) =>
   typeof id === "string" &&
@@ -50,11 +52,21 @@ const validatePhone = (phone) => {
   );
 };
 
-// Check workspace access
+// CHECK ACTIVE WORKSPACE MEMBERSHIP
 const checkWorkspaceAccess = async (workspaceId, userId) => {
-  return await WorkspaceMember.findOne({
+  return WorkspaceMember.findOne({
     workspaceId,
     userId,
+    status: "Active",
+  });
+};
+
+// CHECK OWNER ROLE
+const checkWorkspaceOwner = async (workspaceId, userId) => {
+  return WorkspaceMember.findOne({
+    workspaceId,
+    userId,
+    role: "Owner",
     status: "Active",
   });
 };
@@ -173,10 +185,11 @@ const createLead = async (req, res) => {
   }
 };
 
-// GET WORKSPACE LEADS
+// GET WORKSPACE LEADS WITH SEARCH AND FILTERS
 const getLeads = async (req, res) => {
   try {
     const { workspaceId } = req.params;
+    const { search, status, source, assignedTo } = req.query;
 
     if (!isValidId(workspaceId)) {
       return res.status(400).json({
@@ -197,7 +210,60 @@ const getLeads = async (req, res) => {
       });
     }
 
-    const leads = await Lead.find({ workspaceId })
+    const filter = { workspaceId };
+
+    if (status && status !== "All") {
+      if (!ALLOWED_STATUSES.includes(status)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid lead status",
+        });
+      }
+
+      filter.status = status;
+    }
+
+    if (source && source !== "All") {
+      if (!ALLOWED_SOURCES.includes(source)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid lead source",
+        });
+      }
+
+      filter.source = source;
+    }
+
+    if (assignedTo === "unassigned") {
+      filter.assignedTo = null;
+    } else if (assignedTo) {
+      if (!isValidId(assignedTo)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid assignee ID",
+        });
+      }
+
+      filter.assignedTo = assignedTo;
+    }
+
+    if (search && search.trim()) {
+      const safeSearch = search.trim().slice(0, 100);
+
+      const escapedSearch = safeSearch.replace(
+        /[.*+?^${}()|[\]\\]/g,
+        "\\$&"
+      );
+
+      filter.$or = [
+        { name: { $regex: escapedSearch, $options: "i" } },
+        { email: { $regex: escapedSearch, $options: "i" } },
+        { company: { $regex: escapedSearch, $options: "i" } },
+        { phone: { $regex: escapedSearch, $options: "i" } },
+      ];
+    }
+
+    const leads = await Lead.find(filter)
       .populate("assignedTo", "fullName email")
       .sort({ createdAt: -1 });
 
@@ -212,6 +278,84 @@ const getLeads = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Unable to fetch leads",
+    });
+  }
+};
+
+// GET LEAD CONVERSATIONS AND MESSAGE HISTORY
+const getLeadConversations = async (req, res) => {
+  try {
+    const { leadId } = req.params;
+
+    if (!isValidId(leadId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Lead ID",
+      });
+    }
+
+    const lead = await Lead.findById(leadId).lean();
+
+    if (!lead) {
+      return res.status(404).json({
+        success: false,
+        message: "Lead not found",
+      });
+    }
+
+    const membership = await checkWorkspaceAccess(
+      lead.workspaceId,
+      req.user._id
+    );
+
+    if (!membership) {
+      return res.status(403).json({
+        success: false,
+        message: "You do not have access to this lead",
+      });
+    }
+
+    const conversations = await Conversation.find({
+      workspaceId: lead.workspaceId,
+      leadId: lead._id,
+    })
+      .sort({ lastMessageAt: -1, createdAt: -1 })
+      .lean();
+
+    const conversationsWithMessages = await Promise.all(
+      conversations.map(async (conversation) => {
+        const messages = await Message.find({
+          conversationId: conversation._id,
+          isInternal: { $ne: true },
+          senderType: { $nin: ["internal"] },
+        })
+          .sort({ createdAt: 1 })
+          .lean();
+
+        return {
+          ...conversation,
+          messages,
+        };
+      })
+    );
+
+    return res.status(200).json({
+      success: true,
+      lead: {
+        _id: lead._id,
+        name: lead.name,
+        email: lead.email,
+        phone: lead.phone,
+      },
+      count: conversationsWithMessages.length,
+      conversations: conversationsWithMessages,
+    });
+  } catch (error) {
+    console.error("Get Lead Conversations Error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to fetch lead conversations",
     });
   }
 };
@@ -256,6 +400,14 @@ const updateLead = async (req, res) => {
       return res.status(403).json({
         success: false,
         message: "You do not have access to this lead",
+      });
+    }
+
+    // Only Owners can assign or unassign leads
+    if (assignedTo !== undefined && membership.role !== "Owner") {
+      return res.status(403).json({
+        success: false,
+        message: "Only workspace owners can assign leads",
       });
     }
 
@@ -344,12 +496,13 @@ const updateLead = async (req, res) => {
           workspaceId: lead.workspaceId,
           userId: assignedTo,
           status: "Active",
+          role: "Support Agent",
         });
 
         if (!assigneeMembership) {
           return res.status(400).json({
             success: false,
-            message: "Assignee is not an active workspace member",
+            message: "Assignee must be an active Support Agent in this workspace",
           });
         }
 
@@ -407,6 +560,14 @@ const deleteLead = async (req, res) => {
       });
     }
 
+    // Only Owners can delete leads
+    if (membership.role !== "Owner") {
+      return res.status(403).json({
+        success: false,
+        message: "Only workspace owners can delete leads",
+      });
+    }
+
     await lead.deleteOne();
 
     return res.status(200).json({
@@ -423,9 +584,107 @@ const deleteLead = async (req, res) => {
   }
 };
 
+// EXPORT WORKSPACE LEADS AS CSV
+const exportLeadsCSV = async (req, res) => {
+  try {
+    const { workspaceId } = req.params;
+
+    if (!isValidId(workspaceId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Workspace ID",
+      });
+    }
+
+    const membership = await checkWorkspaceAccess(
+      workspaceId,
+      req.user._id
+    );
+
+    if (!membership) {
+      return res.status(403).json({
+        success: false,
+        message: "You do not have access to this workspace",
+      });
+    }
+
+    // Only Owners can export leads
+    if (membership.role !== "Owner") {
+      return res.status(403).json({
+        success: false,
+        message: "Only workspace owners can export leads",
+      });
+    }
+
+    const leads = await Lead.find({ workspaceId })
+      .populate("assignedTo", "fullName email")
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const escapeCSV = (value) => {
+      let text = String(value ?? "");
+
+      // Prevent CSV formula injection
+      if (/^[\s]*[=+\-@]/.test(text)) {
+        text = `'${text}`;
+      }
+
+      return `"${text.replace(/"/g, '""')}"`;
+    };
+
+    const headers = [
+      "Name",
+      "Email",
+      "Phone",
+      "Company",
+      "Source",
+      "Status",
+      "Notes",
+      "Assigned To",
+      "Created At",
+    ];
+
+    const rows = leads.map((lead) => [
+      lead.name,
+      lead.email,
+      lead.phone,
+      lead.company,
+      lead.source,
+      lead.status,
+      lead.notes,
+      lead.assignedTo?.fullName || "Unassigned",
+      lead.createdAt
+        ? new Date(lead.createdAt).toISOString()
+        : "",
+    ]);
+
+    const csv = [
+      headers.map(escapeCSV).join(","),
+      ...rows.map((row) => row.map(escapeCSV).join(",")),
+    ].join("\r\n");
+
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader(
+      "Content-Disposition",
+      'attachment; filename="vireleo-leads.csv"'
+    );
+
+    return res.status(200).send("\uFEFF" + csv);
+  } catch (error) {
+    console.error("Export Leads CSV Error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to export leads",
+    });
+  }
+};
+
 module.exports = {
   createLead,
   getLeads,
+  getLeadConversations,
   updateLead,
   deleteLead,
+  exportLeadsCSV,
 };

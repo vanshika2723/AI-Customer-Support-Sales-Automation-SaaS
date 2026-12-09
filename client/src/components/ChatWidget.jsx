@@ -7,22 +7,48 @@ import {
   Bot,
   Loader2,
   Minimize2,
+  AlertCircle,
+  AlertTriangle,
 } from "lucide-react";
 import API from "../services/api";
 
 function ChatWidget({ workspaceId }) {
   const [isOpen, setIsOpen] = useState(false);
   const [config, setConfig] = useState(null);
+
   const [customerName, setCustomerName] = useState("");
   const [customerEmail, setCustomerEmail] = useState("");
+  const [customerPhone, setCustomerPhone] = useState("");
+
   const [message, setMessage] = useState("");
   const [conversationId, setConversationId] = useState(null);
   const [messages, setMessages] = useState([]);
+
   const [loading, setLoading] = useState(false);
   const [configLoading, setConfigLoading] = useState(true);
   const [error, setError] = useState("");
 
+  const [usageStatus, setUsageStatus] = useState(null);
+  const [usageLimitReached, setUsageLimitReached] = useState(false);
+
   const isEmbedded = window.self !== window.top;
+
+  // Detect human handoff requests on the client.
+  const isHumanHandoffMessage = (text) => {
+    const value = text.toLowerCase().trim();
+
+    const patterns = [
+      /\b(speak|talk|chat|connect|transfer|forward|escalate)\b.{0,70}\b(human|agent|person|representative|support team|customer service)\b/,
+      /\b(human|live|real)\s+(support\s+)?(agent|person|representative)\b/,
+      /\b(support|customer service)\s+(agent|representative|person)\b/,
+      /\b(i want|i need|let me speak|please connect|can i speak|could i speak)\b.{0,70}\b(human|agent|person|representative)\b/,
+      /\b(speak to|talk to|speak with|talk with)\s+(a\s+)?(real\s+)?(human|person|agent|representative)\b/,
+      /\b(human assistance|human support|live support|live agent)\b/,
+      /\b(speak to someone|talk to someone|real person)\b/,
+    ];
+
+    return patterns.some((pattern) => pattern.test(value));
+  };
 
   useEffect(() => {
     const fetchConfig = async () => {
@@ -52,6 +78,7 @@ function ChatWidget({ workspaceId }) {
         ]);
       } catch (err) {
         console.error("Chatbot Config Error:", err);
+
         setError(
           err.response?.data?.message ||
             "Unable to load chatbot configuration."
@@ -64,7 +91,7 @@ function ChatWidget({ workspaceId }) {
     fetchConfig();
   }, [workspaceId]);
 
-  // Notify parent embed script about widget size
+  // Notify parent embed script about widget size.
   useEffect(() => {
     if (!isEmbedded) return;
 
@@ -72,22 +99,68 @@ function ChatWidget({ workspaceId }) {
       {
         type: "VIRELEO_WIDGET_RESIZE",
         isOpen,
-        width: isOpen ? 380 : 64,
-        height: isOpen ? 600 : 64,
+        width: 380,
+        height: 600,
       },
       "*"
     );
   }, [isOpen, isEmbedded]);
 
+  // Update usage status from API responses.
+  const updateUsageStatus = (status) => {
+    if (!status) return;
+
+    setUsageStatus(status);
+
+    if (status.limitReached) {
+      setUsageLimitReached(true);
+    }
+  };
+
+  // SEND CUSTOMER MESSAGE
   const sendMessage = async (event) => {
     event.preventDefault();
 
     const messageText = message.trim();
+    const requestingHuman = isHumanHandoffMessage(messageText);
 
-    if (!messageText || loading || !workspaceId) return;
+    if (
+      !messageText ||
+      loading ||
+      !workspaceId
+    ) {
+      return;
+    }
 
-    if (!customerName.trim()) {
+    // AI quota blocks normal AI requests, not human handoff.
+    if (usageLimitReached && !requestingHuman) {
+      setError(
+        "AI support is unavailable. Please request a human support agent."
+      );
+      return;
+    }
+
+    if (!customerName.trim() && !conversationId) {
       setError("Please enter your name.");
+      return;
+    }
+
+    if (customerName.trim().length > 100) {
+      setError("Name cannot exceed 100 characters.");
+      return;
+    }
+
+    if (customerEmail.trim()) {
+      const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+      if (!emailPattern.test(customerEmail.trim())) {
+        setError("Please enter a valid email address.");
+        return;
+      }
+    }
+
+    if (customerPhone.trim().length > 20) {
+      setError("Phone number cannot exceed 20 characters.");
       return;
     }
 
@@ -117,10 +190,13 @@ function ChatWidget({ workspaceId }) {
           workspaceId,
           customerName: customerName.trim(),
           customerEmail: customerEmail.trim(),
+          customerPhone: customerPhone.trim(),
           message: messageText,
         });
 
-        setConversationId(response.data.conversation._id);
+        if (response.data.conversation?._id) {
+          setConversationId(response.data.conversation._id);
+        }
       } else {
         response = await API.post(
           "/conversations/public/message",
@@ -132,32 +208,83 @@ function ChatWidget({ workspaceId }) {
         );
       }
 
+      updateUsageStatus(response.data.aiUsage);
+
       const aiMessage = response.data.aiMessage;
 
-      setMessages((previous) => [
-        ...previous,
-        {
-          senderType: "ai",
-          message: aiMessage.message,
-          sources: aiMessage.sources || [],
-        },
-      ]);
+      if (aiMessage) {
+        setMessages((previous) => [
+          ...previous,
+          {
+            senderType: "ai",
+            message: aiMessage.message,
+            sources: aiMessage.sources || [],
+          },
+        ]);
+      } else if (response.data.handoffRequested) {
+        setMessages((previous) => [
+          ...previous,
+          {
+            senderType: "ai",
+            message:
+              "Your request has been forwarded to our support team. A human support agent can follow up with you here.",
+          },
+        ]);
+      }
     } catch (err) {
       console.error("Chat Message Error:", err);
 
-      setError(
-        err.response?.data?.message ||
-          "Unable to send message. Please try again."
-      );
+      const responseData = err.response?.data;
 
-      setMessages((previous) => [
-        ...previous,
-        {
-          senderType: "ai",
-          message:
-            "Sorry, something went wrong. Please try sending your message again.",
-        },
-      ]);
+      // Handle monthly AI usage limit.
+      if (
+        err.response?.status === 429 &&
+        responseData?.code === "AI_USAGE_LIMIT_EXCEEDED"
+      ) {
+        setUsageLimitReached(true);
+        updateUsageStatus(
+          responseData.aiUsage || {
+            enabled: true,
+            status: "limit_reached",
+            warning: false,
+            limitReached: true,
+            message:
+              "Monthly AI usage limit has been reached.",
+          }
+        );
+
+        if (responseData.conversationId) {
+          setConversationId(responseData.conversationId);
+        }
+
+        setError(
+          "AI replies have reached their monthly limit. You can still request human support."
+        );
+
+        setMessages((previous) => [
+          ...previous,
+          {
+            senderType: "ai",
+            message:
+              "Our AI support service has temporarily reached its monthly usage limit. You can still request a human support agent for assistance.",
+            isLimitNotice: true,
+          },
+        ]);
+      } else {
+        setError(
+          responseData?.message ||
+            "Unable to send message. Please try again."
+        );
+
+        setMessages((previous) => [
+          ...previous,
+          {
+            senderType: "ai",
+            message:
+              "Sorry, something went wrong. Please try sending your message again.",
+          },
+        ]);
+      }
     } finally {
       setLoading(false);
     }
@@ -165,14 +292,27 @@ function ChatWidget({ workspaceId }) {
 
   const primaryColor = config?.primaryColor || "#7C3AED";
 
+  const requestPercentage =
+    usageStatus?.percentages?.requests ?? 0;
+
+  const tokenPercentage =
+    usageStatus?.percentages?.tokens ?? 0;
+
+  const isUsageWarning =
+    usageStatus?.warning === true &&
+    !usageLimitReached;
+
+  const warningPercentage = Math.max(
+    requestPercentage,
+    tokenPercentage
+  );
+
   if (config?.isEnabled === false) return null;
 
   return (
     <div
       className={`fixed z-50 font-sans ${
-        isEmbedded
-          ? "bottom-0 right-0"
-          : "bottom-5 right-5"
+        isEmbedded ? "bottom-0 right-0" : "bottom-5 right-5"
       }`}
     >
       {isOpen && (
@@ -183,6 +323,7 @@ function ChatWidget({ workspaceId }) {
               : "h-[550px] w-[calc(100vw-40px)] max-w-[380px]"
           }`}
         >
+          {/* Header */}
           <div
             className="flex items-center justify-between px-5 py-4 text-white"
             style={{ backgroundColor: primaryColor }}
@@ -196,8 +337,11 @@ function ChatWidget({ workspaceId }) {
                 <h3 className="font-semibold">
                   {config?.botName || "VIRELEO Assistant"}
                 </h3>
+
                 <p className="text-xs text-white/80">
-                  Online · AI Support
+                  {usageLimitReached
+                    ? "AI limit reached · Human support available"
+                    : "Online · AI Support"}
                 </p>
               </div>
             </div>
@@ -211,6 +355,47 @@ function ChatWidget({ workspaceId }) {
             </button>
           </div>
 
+          {/* AI Usage Warning */}
+          {isUsageWarning && (
+            <div className="flex items-start gap-2 border-b border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+              <AlertTriangle size={17} className="mt-0.5 shrink-0" />
+
+              <div className="min-w-0">
+                <p className="font-semibold">
+                  AI usage warning
+                </p>
+
+                <p className="mt-1">
+                  {usageStatus.message ||
+                    `AI usage has reached ${usageStatus.warningThreshold || 80}% of its monthly limit.`}
+                </p>
+
+                <p className="mt-1 font-medium">
+                  Current usage: {warningPercentage}%
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* AI Limit Reached Banner */}
+          {usageLimitReached && (
+            <div className="flex items-start gap-2 border-b border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">
+              <AlertCircle size={17} className="mt-0.5 shrink-0" />
+
+              <div>
+                <p className="font-semibold">
+                  Monthly AI limit reached
+                </p>
+
+                <p className="mt-1">
+                  AI replies are temporarily unavailable. You can still
+                  request assistance from a human support agent.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Messages */}
           <div className="flex-1 space-y-4 overflow-y-auto bg-slate-50 p-4">
             {configLoading ? (
               <div className="flex h-full items-center justify-center">
@@ -231,7 +416,9 @@ function ChatWidget({ workspaceId }) {
                       className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
                         item.senderType === "customer"
                           ? "rounded-br-sm text-white"
-                          : "rounded-bl-sm border border-slate-200 bg-white text-slate-700"
+                          : item.isLimitNotice
+                            ? "rounded-bl-sm border border-amber-200 bg-amber-50 text-amber-900"
+                            : "rounded-bl-sm border border-slate-200 bg-white text-slate-700"
                       }`}
                       style={
                         item.senderType === "customer"
@@ -239,6 +426,13 @@ function ChatWidget({ workspaceId }) {
                           : {}
                       }
                     >
+                      {item.isLimitNotice && (
+                        <div className="mb-2 flex items-center gap-2 font-semibold">
+                          <AlertCircle size={16} />
+                          AI usage limit reached
+                        </div>
+                      )}
+
                       <p>{item.message}</p>
 
                       {item.sources?.length > 0 && (
@@ -265,7 +459,9 @@ function ChatWidget({ workspaceId }) {
                   <div className="flex justify-start">
                     <div className="flex items-center gap-2 rounded-2xl bg-white px-4 py-3 text-sm text-slate-500 shadow-sm">
                       <Loader2 size={16} className="animate-spin" />
-                      AI is typing...
+                      {usageLimitReached
+                        ? "Connecting to support..."
+                        : "AI is typing..."}
                     </div>
                   </div>
                 )}
@@ -273,14 +469,17 @@ function ChatWidget({ workspaceId }) {
             )}
           </div>
 
+          {/* Customer Details + Input */}
           <div className="border-t border-slate-200 bg-white p-4">
             {!conversationId && (
-              <div className="mb-3 grid grid-cols-2 gap-2">
+              <div className="mb-3 space-y-2">
                 <input
+                  type="text"
                   value={customerName}
                   onChange={(e) => setCustomerName(e.target.value)}
                   placeholder="Your name *"
-                  className="min-w-0 rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-violet-500"
+                  maxLength={100}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-violet-500"
                 />
 
                 <input
@@ -288,30 +487,57 @@ function ChatWidget({ workspaceId }) {
                   value={customerEmail}
                   onChange={(e) => setCustomerEmail(e.target.value)}
                   placeholder="Email (optional)"
-                  className="min-w-0 rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-violet-500"
+                  maxLength={254}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-violet-500"
                 />
+
+                <input
+                  type="tel"
+                  value={customerPhone}
+                  onChange={(e) => setCustomerPhone(e.target.value)}
+                  placeholder="Phone number (optional)"
+                  maxLength={20}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-violet-500"
+                />
+
+                <p className="text-[10px] text-slate-400">
+                  Share your contact details if you would like our team to follow up.
+                </p>
               </div>
             )}
 
             {error && (
-              <p className="mb-2 text-xs text-red-600">{error}</p>
+              <p className="mb-2 text-xs text-red-600">
+                {error}
+              </p>
             )}
 
             <form onSubmit={sendMessage} className="flex gap-2">
               <input
                 value={message}
-                onChange={(e) => setMessage(e.target.value)}
+                onChange={(e) => {
+                  setMessage(e.target.value);
+                  if (error) setError("");
+                }}
                 placeholder={
-                  config?.placeholder || "Type your message..."
+                  usageLimitReached
+                    ? "Type: I want to speak to a human agent"
+                    : config?.placeholder || "Type your message..."
                 }
                 maxLength={5000}
-                className="min-w-0 flex-1 rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-violet-500"
+                className="min-w-0 flex-1 rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-violet-500 disabled:bg-slate-100"
                 disabled={loading || configLoading}
               />
 
               <button
                 type="submit"
-                disabled={loading || !message.trim() || configLoading}
+                disabled={
+                  loading ||
+                  !message.trim() ||
+                  configLoading ||
+                  (usageLimitReached &&
+                    !isHumanHandoffMessage(message))
+                }
                 className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-white transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                 style={{ backgroundColor: primaryColor }}
                 aria-label="Send message"
@@ -324,6 +550,12 @@ function ChatWidget({ workspaceId }) {
               </button>
             </form>
 
+            {usageLimitReached && (
+              <p className="mt-2 text-center text-[10px] text-amber-700">
+                Human support remains available.
+              </p>
+            )}
+
             <p className="mt-2 text-center text-[10px] text-slate-400">
               Powered by VIRELEO Assist
             </p>
@@ -331,6 +563,7 @@ function ChatWidget({ workspaceId }) {
         </div>
       )}
 
+      {/* Chat Launcher */}
       <button
         onClick={() => setIsOpen((previous) => !previous)}
         className="flex h-14 w-14 items-center justify-center rounded-full text-white shadow-lg transition hover:scale-105"

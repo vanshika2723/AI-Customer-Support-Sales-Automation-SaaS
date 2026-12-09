@@ -1,8 +1,11 @@
 
 const mongoose = require("mongoose");
+
 const WorkspaceMember = require("../models/WorkspaceMember");
 const Workspace = require("../models/Workspace");
 const User = require("../models/User");
+const Conversation = require("../models/Conversation");
+const Lead = require("../models/Lead");
 
 // INVITE TEAM MEMBER
 const inviteMember = async (req, res) => {
@@ -24,7 +27,6 @@ const inviteMember = async (req, res) => {
     }
 
     const normalizedEmail = email.trim().toLowerCase();
-
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
     if (!emailRegex.test(normalizedEmail)) {
@@ -120,7 +122,7 @@ const inviteMember = async (req, res) => {
       });
     }
 
-    console.error("Member Invitation Error:", error.message);
+    console.error("Member Invitation Error:", error);
 
     return res.status(500).json({
       success: false,
@@ -167,7 +169,7 @@ const getWorkspaceMembers = async (req, res) => {
       members,
     });
   } catch (error) {
-    console.error("Member Fetch Error:", error.message);
+    console.error("Member Fetch Error:", error);
 
     return res.status(500).json({
       success: false,
@@ -175,6 +177,7 @@ const getWorkspaceMembers = async (req, res) => {
     });
   }
 };
+
 // ACCEPT TEAM INVITATION
 const acceptInvitation = async (req, res) => {
   try {
@@ -184,6 +187,15 @@ const acceptInvitation = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: "Invalid workspace ID",
+      });
+    }
+
+    const workspace = await Workspace.findById(workspaceId);
+
+    if (!workspace) {
+      return res.status(404).json({
+        success: false,
+        message: "Workspace not found",
       });
     }
 
@@ -210,7 +222,7 @@ const acceptInvitation = async (req, res) => {
       member: invitation,
     });
   } catch (error) {
-    console.error("Accept Invitation Error:", error.message);
+    console.error("Accept Invitation Error:", error);
 
     return res.status(500).json({
       success: false,
@@ -261,14 +273,40 @@ const removeMember = async (req, res) => {
       });
     }
 
-    await WorkspaceMember.deleteOne({ _id: member._id });
+    // Remove the agent from existing conversation assignments.
+    await Conversation.updateMany(
+      {
+        workspaceId,
+        assignedTo: member.userId,
+      },
+      {
+        $set: { assignedTo: null },
+      }
+    );
+
+    // Remove the agent from existing lead assignments.
+    await Lead.updateMany(
+      {
+        workspaceId,
+        assignedTo: member.userId,
+      },
+      {
+        $set: { assignedTo: null },
+      }
+    );
+
+    // Delete the membership only after assignment cleanup.
+    await WorkspaceMember.deleteOne({
+      _id: member._id,
+    });
 
     return res.status(200).json({
       success: true,
-      message: "Team member removed successfully",
+      message:
+        "Team member removed successfully. Their assigned leads and conversations are now unassigned.",
     });
   } catch (error) {
-    console.error("Remove Member Error:", error.message);
+    console.error("Remove Member Error:", error);
 
     return res.status(500).json({
       success: false,
@@ -295,7 +333,7 @@ const getMyInvitations = async (req, res) => {
       invitations,
     });
   } catch (error) {
-    console.error("Fetch Invitations Error:", error.message);
+    console.error("Fetch Invitations Error:", error);
 
     return res.status(500).json({
       success: false,
@@ -304,11 +342,10 @@ const getMyInvitations = async (req, res) => {
   }
 };
 
-
 module.exports = {
   inviteMember,
   getWorkspaceMembers,
-    acceptInvitation,
-    removeMember,
-    getMyInvitations,
+  acceptInvitation,
+  removeMember,
+  getMyInvitations,
 };

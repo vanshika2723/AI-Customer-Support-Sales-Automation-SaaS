@@ -10,18 +10,31 @@ import {
   ChevronRight,
   Send,
   Loader2,
+  UserCheck,
+  UserPlus,
+  UserX,
+  StickyNote,
+  LockKeyhole,
 } from "lucide-react";
 import API from "../services/api";
 
 const Inbox = () => {
   const [conversations, setConversations] = useState([]);
   const [workspaceId, setWorkspaceId] = useState("");
+  const [agents, setAgents] = useState([]);
   const [selectedConversation, setSelectedConversation] = useState(null);
   const [messages, setMessages] = useState([]);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("All");
+
   const [reply, setReply] = useState("");
+  const [internalNote, setInternalNote] = useState("");
+
+  const [selectedAgent, setSelectedAgent] = useState("");
   const [sending, setSending] = useState(false);
+  const [savingNote, setSavingNote] = useState(false);
+  const [assigning, setAssigning] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [error, setError] = useState("");
@@ -37,6 +50,7 @@ const Inbox = () => {
       if (!id) {
         const response = await API.get("/workspaces");
         const workspaces = response.data.workspaces || [];
+
         const firstWorkspace =
           workspaces[0]?.workspace ||
           workspaces[0]?.workspaceId ||
@@ -63,7 +77,10 @@ const Inbox = () => {
           (item) => item._id === selectedConversation._id
         );
 
-        if (updated) setSelectedConversation(updated);
+        if (updated) {
+          setSelectedConversation(updated);
+          setSelectedAgent(updated.assignedTo?._id || "");
+        }
       }
     } catch (err) {
       setError(
@@ -76,12 +93,37 @@ const Inbox = () => {
     }
   };
 
+  const fetchAgents = async (id) => {
+    try {
+      const response = await API.get(`/workspace-members/${id}`);
+      const members = response.data.members || [];
+
+      const activeAgents = members.filter(
+        (member) =>
+          member.role === "Support Agent" &&
+          member.status === "Active" &&
+          member.userId
+      );
+
+      setAgents(activeAgents);
+    } catch (err) {
+      setAgents([]);
+      setError(
+        err.response?.data?.message ||
+          "Unable to load support agents."
+      );
+    }
+  };
+
   const fetchMessages = async (conversation) => {
     try {
       setSelectedConversation(conversation);
+      setSelectedAgent(conversation.assignedTo?._id || "");
       setMessages([]);
       setReply("");
+      setInternalNote("");
       setSuccess("");
+      setError("");
       setMessagesLoading(true);
 
       const response = await API.get(
@@ -130,6 +172,49 @@ const Inbox = () => {
     }
   };
 
+  const assignAgent = async () => {
+    if (!selectedConversation || assigning) return;
+
+    try {
+      setAssigning(true);
+      setError("");
+      setSuccess("");
+
+      const response = await API.patch(
+        `/conversations/${selectedConversation._id}/assign`,
+        { assignedTo: selectedAgent || null }
+      );
+
+      const updatedConversation = response.data.conversation;
+
+      setSelectedConversation(updatedConversation);
+
+      setConversations((prev) =>
+        prev.map((item) =>
+          item._id === updatedConversation._id
+            ? updatedConversation
+            : item
+        )
+      );
+
+      setSelectedAgent(updatedConversation.assignedTo?._id || "");
+
+      setSuccess(
+        updatedConversation.assignedTo
+          ? "Conversation assigned successfully!"
+          : "Conversation unassigned successfully!"
+      );
+    } catch (err) {
+      setError(
+        err.response?.data?.message ||
+          "Unable to assign conversation."
+      );
+    } finally {
+      setAssigning(false);
+    }
+  };
+
+  // Send customer-visible agent reply
   const sendReply = async (event) => {
     event.preventDefault();
 
@@ -190,8 +275,88 @@ const Inbox = () => {
     }
   };
 
+  // Add private internal note
+  const addInternalNote = async (event) => {
+    event.preventDefault();
+
+    const noteText = internalNote.trim();
+
+    if (!noteText || !selectedConversation || savingNote) return;
+
+    try {
+      setSavingNote(true);
+      setError("");
+      setSuccess("");
+
+      await API.post(
+        `/conversations/${selectedConversation._id}/notes`,
+        { message: noteText }
+      );
+
+      setInternalNote("");
+
+      const response = await API.get(
+        `/conversations/${selectedConversation._id}/messages`
+      );
+
+      setMessages(response.data.messages || []);
+
+      setSuccess("Internal note added successfully!");
+    } catch (err) {
+      setError(
+        err.response?.data?.message ||
+          "Unable to add internal note."
+      );
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
   useEffect(() => {
-    fetchConversations();
+    const initializeInbox = async () => {
+      try {
+        const response = await API.get("/workspaces");
+        const workspaces = response.data.workspaces || [];
+
+        const firstWorkspace =
+          workspaces[0]?.workspace ||
+          workspaces[0]?.workspaceId ||
+          workspaces[0];
+
+        const id = firstWorkspace?._id;
+
+        if (!id) {
+          throw new Error(
+            "No workspace found. Please create a workspace first."
+          );
+        }
+
+        setWorkspaceId(id);
+
+        await Promise.all([
+          fetchAgents(id),
+          (async () => {
+            const conversationResponse = await API.get(
+              `/conversations/${id}`
+            );
+
+            setConversations(
+              conversationResponse.data.conversations || []
+            );
+          })(),
+        ]);
+      } catch (err) {
+        setError(
+          err.response?.data?.message ||
+            err.message ||
+            "Unable to initialize Inbox."
+        );
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    initializeInbox();
   }, []);
 
   const filteredConversations = conversations.filter((conversation) => {
@@ -343,6 +508,14 @@ const Inbox = () => {
                         {conversation.lastMessage || "No messages yet"}
                       </p>
 
+                      <div className="mt-2 flex items-center gap-1 text-[11px] text-slate-500">
+                        <UserCheck size={12} />
+                        <span className="truncate">
+                          {conversation.assignedTo?.fullName ||
+                            "Unassigned"}
+                        </span>
+                      </div>
+
                       <div className="mt-3 flex items-center justify-between gap-2">
                         <span className="text-[11px] text-slate-400">
                           {formatDate(conversation.lastMessageAt)}
@@ -415,6 +588,75 @@ const Inbox = () => {
                 </select>
               </div>
 
+              {/* Agent Assignment */}
+              <div className="border-b border-slate-100 bg-white p-5">
+                <div className="mb-3 flex items-center gap-2">
+                  <UserPlus size={18} className="text-violet-600" />
+                  <h3 className="text-sm font-bold text-slate-800">
+                    Assign Support Agent
+                  </h3>
+                </div>
+
+                <div className="flex flex-col gap-3 sm:flex-row">
+                  <select
+                    value={selectedAgent}
+                    onChange={(e) => setSelectedAgent(e.target.value)}
+                    disabled={assigning}
+                    className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm outline-none focus:border-violet-400 focus:ring-2 focus:ring-violet-100 disabled:opacity-60"
+                  >
+                    <option value="">Unassigned</option>
+
+                    {agents.map((member) => (
+                      <option
+                        key={member._id}
+                        value={member.userId._id}
+                      >
+                        {member.userId.fullName} ({member.userId.email})
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={assignAgent}
+                    disabled={
+                      assigning ||
+                      selectedAgent ===
+                        (selectedConversation.assignedTo?._id || "")
+                    }
+                    className="flex items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {assigning ? (
+                      <Loader2 size={17} className="animate-spin" />
+                    ) : selectedAgent ? (
+                      <UserCheck size={17} />
+                    ) : (
+                      <UserX size={17} />
+                    )}
+
+                    {assigning
+                      ? "Saving..."
+                      : selectedAgent
+                      ? "Assign Agent"
+                      : "Unassign"}
+                  </button>
+                </div>
+
+                <p className="mt-2 text-xs text-slate-500">
+                  Currently assigned to:{" "}
+                  <span className="font-semibold text-slate-700">
+                    {selectedConversation.assignedTo?.fullName ||
+                      "No agent assigned"}
+                  </span>
+                </p>
+
+                {agents.length === 0 && (
+                  <p className="mt-2 text-xs text-amber-600">
+                    No active Support Agents found in this workspace.
+                  </p>
+                )}
+              </div>
+
               {/* Messages */}
               <div className="flex-1 space-y-4 overflow-y-auto bg-slate-50/70 p-5">
                 {messagesLoading ? (
@@ -432,6 +674,10 @@ const Inbox = () => {
                   messages.map((message) => {
                     const isAgent = message.senderType === "agent";
                     const isAI = message.senderType === "ai";
+                    const isSystem = message.senderType === "system";
+                    const isInternal =
+                      message.isInternal === true ||
+                      message.senderType === "internal";
 
                     return (
                       <div
@@ -442,19 +688,32 @@ const Inbox = () => {
                       >
                         <div
                           className={`max-w-[85%] rounded-2xl px-4 py-3 shadow-sm ${
-                            isAgent
+                            isInternal
+                              ? "border border-amber-300 bg-amber-50 text-amber-950"
+                              : isAgent
                               ? "bg-violet-600 text-white"
                               : isAI
                               ? "border border-violet-100 bg-violet-50 text-slate-800"
+                              : isSystem
+                              ? "border border-amber-200 bg-amber-50 text-amber-800"
                               : "border border-slate-200 bg-white text-slate-800"
                           }`}
                         >
-                          <p className="mb-1 text-[10px] font-bold uppercase tracking-wide opacity-70">
-                            {isAgent
-                              ? "Support Agent"
-                              : isAI
-                              ? "AI Assistant"
-                              : "Customer"}
+                          <p className="mb-1 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide opacity-80">
+                            {isInternal ? (
+                              <>
+                                <LockKeyhole size={12} />
+                                Internal Note · Team Only
+                              </>
+                            ) : isAgent ? (
+                              "Support Agent"
+                            ) : isAI ? (
+                              "AI Assistant"
+                            ) : isSystem ? (
+                              "System Notification"
+                            ) : (
+                              "Customer"
+                            )}
                           </p>
 
                           <p className="whitespace-pre-wrap text-sm leading-relaxed">
@@ -471,6 +730,61 @@ const Inbox = () => {
                   })
                 )}
               </div>
+
+              {/* Internal Note Composer */}
+              <form
+                onSubmit={addInternalNote}
+                className="border-t border-amber-100 bg-amber-50/60 p-4"
+              >
+                <label className="mb-2 flex items-center gap-2 text-sm font-bold text-amber-900">
+                  <StickyNote size={17} />
+                  Internal Note
+                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                    TEAM ONLY
+                  </span>
+                </label>
+
+                <p className="mb-3 text-xs text-amber-800">
+                  Private note for workspace team members. This is not a
+                  customer reply.
+                </p>
+
+                <div className="flex items-end gap-3">
+                  <textarea
+                    value={internalNote}
+                    onChange={(e) => setInternalNote(e.target.value)}
+                    placeholder="Write a private internal note..."
+                    rows={2}
+                    maxLength={5000}
+                    disabled={savingNote}
+                    className="min-h-[52px] flex-1 resize-none rounded-xl border border-amber-200 bg-white px-4 py-3 text-sm outline-none focus:border-amber-400 focus:ring-2 focus:ring-amber-100 disabled:bg-amber-50"
+                  />
+
+                  <button
+                    type="submit"
+                    disabled={
+                      !internalNote.trim() ||
+                      savingNote ||
+                      messagesLoading
+                    }
+                    className="flex h-[52px] shrink-0 items-center justify-center gap-2 rounded-xl bg-amber-600 px-4 text-sm font-semibold text-white transition hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {savingNote ? (
+                      <Loader2 className="animate-spin" size={18} />
+                    ) : (
+                      <StickyNote size={18} />
+                    )}
+
+                    <span className="hidden sm:inline">
+                      {savingNote ? "Saving..." : "Add Note"}
+                    </span>
+                  </button>
+                </div>
+
+                <p className="mt-2 text-right text-xs text-amber-700">
+                  {internalNote.length}/5000 characters
+                </p>
+              </form>
 
               {/* Agent Reply */}
               <form
@@ -511,6 +825,7 @@ const Inbox = () => {
                         ) : (
                           <Send size={18} />
                         )}
+
                         <span className="hidden sm:inline">
                           {sending ? "Sending..." : "Send"}
                         </span>

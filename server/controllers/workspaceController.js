@@ -3,6 +3,13 @@ const mongoose = require("mongoose");
 
 const Workspace = require("../models/Workspace");
 const WorkspaceMember = require("../models/WorkspaceMember");
+const KnowledgeItem = require("../models/KnowledgeItem");
+const KnowledgeChunk = require("../models/KnowledgeChunk");
+const Conversation = require("../models/Conversation");
+const Message = require("../models/Message");
+const Lead = require("../models/Lead");
+const ChatbotConfig = require("../models/ChatbotConfig");
+const AIUsage = require("../models/AIUsage");
 
 const isValidId = (id) => mongoose.Types.ObjectId.isValid(id);
 
@@ -19,9 +26,43 @@ const isValidEmail = (email) => {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 };
 
+const isValidTimezone = (timezone) => {
+  try {
+    Intl.DateTimeFormat("en-US", {
+      timeZone: timezone,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+// OWNER AUTHORIZATION
+const verifyWorkspaceOwner = async (workspaceId, userId) => {
+  const [workspace, membership] = await Promise.all([
+    Workspace.findById(workspaceId),
+    WorkspaceMember.findOne({
+      workspaceId,
+      userId,
+      role: "Owner",
+      status: "Active",
+    }),
+  ]);
+
+  if (
+    !workspace ||
+    !membership ||
+    workspace.ownerId.toString() !== userId.toString()
+  ) {
+    return null;
+  }
+
+  return workspace;
+};
+
 // CREATE WORKSPACE
 const createWorkspace = async (req, res) => {
-  let workspace;
+  let session;
 
   try {
     const {
@@ -51,32 +92,42 @@ const createWorkspace = async (req, res) => {
       });
     }
 
-    if (websiteUrl && typeof websiteUrl !== "string") {
+    if (
+      websiteUrl !== undefined &&
+      typeof websiteUrl !== "string"
+    ) {
       return res.status(400).json({
         success: false,
         message: "Website URL must be a string",
       });
     }
 
-    if (websiteUrl?.trim() && !isValidUrl(websiteUrl.trim())) {
+    const normalizedWebsite = websiteUrl?.trim() || "";
+
+    if (normalizedWebsite && !isValidUrl(normalizedWebsite)) {
       return res.status(400).json({
         success: false,
         message: "Please enter a valid HTTP or HTTPS website URL",
       });
     }
 
-    if (supportEmail && typeof supportEmail !== "string") {
+    if (
+      supportEmail !== undefined &&
+      typeof supportEmail !== "string"
+    ) {
       return res.status(400).json({
         success: false,
         message: "Support email must be a string",
       });
     }
 
-    const normalizedEmail = supportEmail?.trim().toLowerCase() || "";
+    const normalizedEmail =
+      supportEmail?.trim().toLowerCase() || "";
 
     if (
       normalizedEmail &&
-      (!isValidEmail(normalizedEmail) || normalizedEmail.length > 254)
+      (!isValidEmail(normalizedEmail) ||
+        normalizedEmail.length > 254)
     ) {
       return res.status(400).json({
         success: false,
@@ -86,28 +137,57 @@ const createWorkspace = async (req, res) => {
 
     if (
       timezone !== undefined &&
-      (typeof timezone !== "string" || timezone.trim().length > 100)
+      typeof timezone !== "string"
     ) {
       return res.status(400).json({
         success: false,
-        message: "Invalid timezone",
+        message: "Timezone must be a string",
       });
     }
 
-    workspace = await Workspace.create({
-      name: name.trim(),
-      industry: industry.trim(),
-      websiteUrl: websiteUrl?.trim() || "",
-      timezone: timezone?.trim() || "Asia/Kolkata",
-      supportEmail: normalizedEmail,
-      ownerId: req.user._id,
-    });
+    const selectedTimezone =
+      timezone?.trim() || "Asia/Kolkata";
 
-    await WorkspaceMember.create({
-      workspaceId: workspace._id,
-      userId: req.user._id,
-      role: "Owner",
-      status: "Active",
+    if (
+      selectedTimezone.length > 100 ||
+      !isValidTimezone(selectedTimezone)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Please select a valid timezone",
+      });
+    }
+
+    session = await mongoose.startSession();
+
+    let workspace;
+
+    await session.withTransaction(async () => {
+      [workspace] = await Workspace.create(
+        [
+          {
+            name: name.trim(),
+            industry: industry.trim(),
+            websiteUrl: normalizedWebsite,
+            timezone: selectedTimezone,
+            supportEmail: normalizedEmail,
+            ownerId: req.user._id,
+          },
+        ],
+        { session }
+      );
+
+      await WorkspaceMember.create(
+        [
+          {
+            workspaceId: workspace._id,
+            userId: req.user._id,
+            role: "Owner",
+            status: "Active",
+          },
+        ],
+        { session }
+      );
     });
 
     return res.status(201).json({
@@ -116,16 +196,16 @@ const createWorkspace = async (req, res) => {
       workspace,
     });
   } catch (error) {
-    if (workspace?._id) {
-      await Workspace.findByIdAndDelete(workspace._id).catch(() => {});
-    }
-
     console.error("Workspace Creation Error:", error.message);
 
     return res.status(500).json({
       success: false,
       message: "Failed to create workspace",
     });
+  } finally {
+    if (session) {
+      await session.endSession();
+    }
   }
 };
 
@@ -163,7 +243,6 @@ const getMyWorkspaces = async (req, res) => {
 const updateWorkspace = async (req, res) => {
   try {
     const { workspaceId } = req.params;
-    const { name, industry, websiteUrl, timezone, supportEmail } = req.body;
 
     if (!isValidId(workspaceId)) {
       return res.status(400).json({
@@ -171,6 +250,14 @@ const updateWorkspace = async (req, res) => {
         message: "Invalid Workspace ID",
       });
     }
+
+    const {
+      name,
+      industry,
+      websiteUrl,
+      timezone,
+      supportEmail,
+    } = req.body;
 
     if (
       typeof name !== "string" ||
@@ -191,32 +278,42 @@ const updateWorkspace = async (req, res) => {
       });
     }
 
-    if (websiteUrl && typeof websiteUrl !== "string") {
+    if (
+      websiteUrl !== undefined &&
+      typeof websiteUrl !== "string"
+    ) {
       return res.status(400).json({
         success: false,
         message: "Website URL must be a string",
       });
     }
 
-    if (websiteUrl?.trim() && !isValidUrl(websiteUrl.trim())) {
+    const normalizedWebsite = websiteUrl?.trim() || "";
+
+    if (normalizedWebsite && !isValidUrl(normalizedWebsite)) {
       return res.status(400).json({
         success: false,
         message: "Please enter a valid HTTP or HTTPS website URL",
       });
     }
 
-    if (supportEmail && typeof supportEmail !== "string") {
+    if (
+      supportEmail !== undefined &&
+      typeof supportEmail !== "string"
+    ) {
       return res.status(400).json({
         success: false,
         message: "Support email must be a string",
       });
     }
 
-    const normalizedEmail = supportEmail?.trim().toLowerCase() || "";
+    const normalizedEmail =
+      supportEmail?.trim().toLowerCase() || "";
 
     if (
       normalizedEmail &&
-      (!isValidEmail(normalizedEmail) || normalizedEmail.length > 254)
+      (!isValidEmail(normalizedEmail) ||
+        normalizedEmail.length > 254)
     ) {
       return res.status(400).json({
         success: false,
@@ -226,46 +323,46 @@ const updateWorkspace = async (req, res) => {
 
     if (
       timezone !== undefined &&
-      (typeof timezone !== "string" || timezone.trim().length > 100)
+      typeof timezone !== "string"
     ) {
       return res.status(400).json({
         success: false,
-        message: "Invalid timezone",
+        message: "Timezone must be a string",
       });
     }
 
-    const membership = await WorkspaceMember.findOne({
-      workspaceId,
-      userId: req.user._id,
-      status: "Active",
-      role: "Owner",
-    });
+    const selectedTimezone =
+      timezone?.trim() || "Asia/Kolkata";
 
-    if (!membership) {
+    if (
+      selectedTimezone.length > 100 ||
+      !isValidTimezone(selectedTimezone)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Please select a valid timezone",
+      });
+    }
+
+    const workspace = await verifyWorkspaceOwner(
+      workspaceId,
+      req.user._id
+    );
+
+    if (!workspace) {
       return res.status(403).json({
         success: false,
         message: "Only workspace owners can update this workspace",
       });
     }
 
-    const workspace = await Workspace.findByIdAndUpdate(
-      workspaceId,
-      {
-        name: name.trim(),
-        industry: industry.trim(),
-        websiteUrl: websiteUrl?.trim() || "",
-        timezone: timezone?.trim() || "Asia/Kolkata",
-        supportEmail: normalizedEmail,
-      },
-      { new: true, runValidators: true }
-    );
+    workspace.name = name.trim();
+    workspace.industry = industry.trim();
+    workspace.websiteUrl = normalizedWebsite;
+    workspace.timezone = selectedTimezone;
+    workspace.supportEmail = normalizedEmail;
 
-    if (!workspace) {
-      return res.status(404).json({
-        success: false,
-        message: "Workspace not found",
-      });
-    }
+    await workspace.save();
 
     return res.status(200).json({
       success: true,
@@ -282,8 +379,8 @@ const updateWorkspace = async (req, res) => {
   }
 };
 
-// DELETE WORKSPACE
-const deleteWorkspace = async (req, res) => {
+// UPDATE AI USAGE LIMITS
+const updateAIUsageLimits = async (req, res) => {
   try {
     const { workspaceId } = req.params;
 
@@ -294,43 +391,181 @@ const deleteWorkspace = async (req, res) => {
       });
     }
 
-    const membership = await WorkspaceMember.findOne({
-      workspaceId,
-      userId: req.user._id,
-      status: "Active",
-      role: "Owner",
-    });
+    const {
+      monthlyRequests,
+      monthlyTokens,
+      warningThreshold,
+      enabled,
+    } = req.body;
 
-    if (!membership) {
+    const workspace = await verifyWorkspaceOwner(
+      workspaceId,
+      req.user._id
+    );
+
+    if (!workspace) {
+      return res.status(403).json({
+        success: false,
+        message: "Only workspace owners can update AI usage limits",
+      });
+    }
+
+    const validateLimit = (value, fieldName) => {
+      if (
+        typeof value !== "number" ||
+        !Number.isSafeInteger(value) ||
+        value < 0
+      ) {
+        return `${fieldName} must be a non-negative whole number. Use 0 for unlimited.`;
+      }
+
+      return null;
+    };
+
+    if (monthlyRequests !== undefined) {
+      const validationError = validateLimit(
+        monthlyRequests,
+        "Monthly requests"
+      );
+
+      if (validationError) {
+        return res.status(400).json({
+          success: false,
+          message: validationError,
+        });
+      }
+    }
+
+    if (monthlyTokens !== undefined) {
+      const validationError = validateLimit(
+        monthlyTokens,
+        "Monthly tokens"
+      );
+
+      if (validationError) {
+        return res.status(400).json({
+          success: false,
+          message: validationError,
+        });
+      }
+    }
+
+    if (
+      warningThreshold !== undefined &&
+      (
+        typeof warningThreshold !== "number" ||
+        !Number.isInteger(warningThreshold) ||
+        warningThreshold < 1 ||
+        warningThreshold > 100
+      )
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Warning threshold must be between 1 and 100",
+      });
+    }
+
+    if (
+      enabled !== undefined &&
+      typeof enabled !== "boolean"
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Enabled must be a boolean value",
+      });
+    }
+
+    const currentLimits = workspace.usageLimits?.toObject
+      ? workspace.usageLimits.toObject()
+      : workspace.usageLimits || {};
+
+    workspace.usageLimits = {
+      monthlyRequests:
+        monthlyRequests ?? currentLimits.monthlyRequests ?? 1000,
+      monthlyTokens:
+        monthlyTokens ?? currentLimits.monthlyTokens ?? 100000,
+      warningThreshold:
+        warningThreshold ?? currentLimits.warningThreshold ?? 80,
+      enabled:
+        enabled ?? currentLimits.enabled ?? true,
+    };
+
+    await workspace.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "AI usage limits updated successfully",
+      usageLimits: workspace.usageLimits,
+    });
+  } catch (error) {
+    console.error("AI Usage Limits Update Error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to update AI usage limits",
+    });
+  }
+};
+
+// DELETE WORKSPACE AND ASSOCIATED DATA
+const deleteWorkspace = async (req, res) => {
+  const { workspaceId } = req.params;
+
+  if (!isValidId(workspaceId)) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid Workspace ID",
+    });
+  }
+
+  let session;
+
+  try {
+    const workspace = await verifyWorkspaceOwner(
+      workspaceId,
+      req.user._id
+    );
+
+    if (!workspace) {
       return res.status(403).json({
         success: false,
         message: "Only workspace owners can delete this workspace",
       });
     }
 
-    const workspace = await Workspace.findById(workspaceId);
+    session = await mongoose.startSession();
 
-    if (!workspace) {
-      return res.status(404).json({
-        success: false,
-        message: "Workspace not found",
-      });
-    }
+    await session.withTransaction(async () => {
+      await Message.deleteMany({ workspaceId }, { session });
+      await Conversation.deleteMany({ workspaceId }, { session });
 
-    await WorkspaceMember.deleteMany({ workspaceId });
-    await Workspace.findByIdAndDelete(workspaceId);
+      await KnowledgeChunk.deleteMany({ workspaceId }, { session });
+      await KnowledgeItem.deleteMany({ workspaceId }, { session });
+
+      await Lead.deleteMany({ workspaceId }, { session });
+      await ChatbotConfig.deleteMany({ workspaceId }, { session });
+
+      await AIUsage.deleteMany({ workspaceId }, { session });
+
+      await WorkspaceMember.deleteMany({ workspaceId }, { session });
+      await Workspace.deleteOne({ _id: workspaceId }, { session });
+    });
 
     return res.status(200).json({
       success: true,
-      message: "Workspace deleted successfully",
+      message: "Workspace and its associated data deleted successfully",
     });
   } catch (error) {
-    console.error("Workspace Delete Error:", error.message);
+    console.error("Workspace Deletion Error:", error.message);
 
     return res.status(500).json({
       success: false,
-      message: "Failed to delete workspace",
+      message: "Failed to delete workspace and its associated data",
     });
+  } finally {
+    if (session) {
+      await session.endSession();
+    }
   }
 };
 
@@ -338,5 +573,6 @@ module.exports = {
   createWorkspace,
   getMyWorkspaces,
   updateWorkspace,
+  updateAIUsageLimits,
   deleteWorkspace,
 };

@@ -16,12 +16,12 @@ const knowledgeItemSchema = new mongoose.Schema(
       trim: true,
       maxlength: 200,
     },
-
-    content: {
-      type: String,
-      required: [true, "Knowledge content is required"],
-      trim: true,
-    },
+content: {
+  type: String,
+  required: [true, "Knowledge content is required"],
+  trim: true,
+  maxlength: 100000,
+},
 
     sourceType: {
       type: String,

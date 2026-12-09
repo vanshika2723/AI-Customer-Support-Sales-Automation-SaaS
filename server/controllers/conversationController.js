@@ -1,6 +1,7 @@
 
 const mongoose = require("mongoose");
 
+const Lead = require("../models/Lead");
 const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
 const WorkspaceMember = require("../models/WorkspaceMember");
@@ -8,9 +9,13 @@ const Workspace = require("../models/Workspace");
 const ChatbotConfig = require("../models/ChatbotConfig");
 
 const { generateChatbotReply } = require("../utils/chatbotService");
+const { getAIUsageStatus } = require("../utils/gemini");
 
 const ALLOWED_STATUSES = ["Open", "Pending", "Resolved", "Closed"];
 const MAX_MESSAGE_LENGTH = 5000;
+
+const HANDOFF_REPLY =
+  "Your request has been forwarded to our support team. A human support agent can follow up with you here.";
 
 const isValidId = (id) =>
   typeof id === "string" &&
@@ -22,12 +27,36 @@ const isValidEmail = (email) =>
   email.length <= 254 &&
   /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
-const validateMessage = (message) => {
-  return (
-    typeof message === "string" &&
-    message.trim().length > 0 &&
-    message.trim().length <= MAX_MESSAGE_LENGTH
-  );
+const validateMessage = (message) =>
+  typeof message === "string" &&
+  message.trim().length > 0 &&
+  message.trim().length <= MAX_MESSAGE_LENGTH;
+
+// Safely retrieve usage status without interrupting chatbot responses.
+const getSafeAIUsageStatus = async (workspaceId) => {
+  try {
+    return await getAIUsageStatus(workspaceId);
+  } catch (error) {
+    console.error("AI Usage Status Error:", error.message);
+    return null;
+  }
+};
+
+// Detect explicit requests for a human support agent.
+const isHumanHandoffRequest = (message) => {
+  const text = message.toLowerCase().trim();
+
+  const handoffPatterns = [
+    /\b(speak|talk|chat|connect|transfer|forward|escalate)\b.{0,70}\b(human|agent|person|representative|support team|customer service)\b/,
+    /\b(human|live|real)\s+(support\s+)?(agent|person|representative)\b/,
+    /\b(support|customer service)\s+(agent|representative|person)\b/,
+    /\b(i want|i need|let me speak|please connect|can i speak|could i speak)\b.{0,70}\b(human|agent|person|representative)\b/,
+    /\b(speak to|talk to|speak with|talk with)\s+(a\s+)?(real\s+)?(human|person|agent|representative)\b/,
+    /\b(human assistance|human support|live support|live agent)\b/,
+    /\b(speak to someone|talk to someone|real person)\b/,
+  ];
+
+  return handoffPatterns.some((pattern) => pattern.test(text));
 };
 
 const checkWorkspaceAccess = async (workspaceId, userId) => {
@@ -38,7 +67,56 @@ const checkWorkspaceAccess = async (workspaceId, userId) => {
   });
 };
 
-// Check public workspace and chatbot availability
+// CREATE OR UPDATE LEAD FROM CHATBOT CONVERSATION
+const captureChatbotLead = async (conversation) => {
+  try {
+    const name = conversation.customerName?.trim();
+    const email = conversation.customerEmail?.trim().toLowerCase();
+    const phone = conversation.customerPhone?.trim();
+
+    if (!name || name === "Guest" || !isValidEmail(email)) {
+      return null;
+    }
+
+    let lead = await Lead.findOne({
+      workspaceId: conversation.workspaceId,
+      email,
+    });
+
+    if (lead) {
+      lead.name = name;
+
+      if (phone) {
+        lead.phone = phone;
+      }
+
+      if (lead.source !== "manual") {
+        lead.source = "chatbot";
+      }
+
+      await lead.save();
+    } else {
+      lead = await Lead.create({
+        workspaceId: conversation.workspaceId,
+        name,
+        email,
+        phone: phone || "",
+        source: "chatbot",
+        status: "New",
+      });
+    }
+
+    conversation.leadId = lead._id;
+    await conversation.save();
+
+    return lead;
+  } catch (error) {
+    console.error("Chatbot Lead Capture Error:", error.message);
+    return null;
+  }
+};
+
+// VERIFY PUBLIC WORKSPACE AND CHATBOT STATUS
 const checkPublicWorkspace = async (workspaceId) => {
   if (!isValidId(workspaceId)) {
     return { error: "Invalid Workspace ID", status: 400 };
@@ -60,6 +138,61 @@ const checkPublicWorkspace = async (workspaceId) => {
   }
 
   return { workspace };
+};
+
+// SAVE HANDOFF EVENT
+const createHandoff = async (conversation, workspaceId) => {
+  conversation.status = "Pending";
+  conversation.lastMessage = HANDOFF_REPLY;
+  conversation.lastMessageAt = new Date();
+
+  await conversation.save();
+
+  const systemMessage = await Message.create({
+    conversationId: conversation._id,
+    workspaceId,
+    senderType: "system",
+    message: "Human support requested. This conversation is awaiting an agent.",
+    isFallback: false,
+  });
+
+  const aiMessage = await Message.create({
+    conversationId: conversation._id,
+    workspaceId,
+    senderType: "ai",
+    message: HANDOFF_REPLY,
+    sources: [],
+    isFallback: false,
+  });
+
+  return { systemMessage, aiMessage };
+};
+
+// HANDLE AI USAGE LIMIT ERROR
+const handleAIUsageLimitError = async (
+  res,
+  error,
+  conversation,
+  customerMessage
+) => {
+  if (error.code !== "AI_USAGE_LIMIT_EXCEEDED") {
+    return false;
+  }
+
+  const aiUsage =
+    error.usageStatus ||
+    await getSafeAIUsageStatus(conversation.workspaceId);
+
+  return res.status(429).json({
+    success: false,
+    code: error.code,
+    limitType: error.limitType,
+    message: error.message,
+    aiUsage,
+    conversationId: conversation._id,
+    conversation,
+    customerMessage,
+  });
 };
 
 // GET WORKSPACE CONVERSATIONS
@@ -200,7 +333,6 @@ const updateConversationStatus = async (req, res) => {
     }
 
     conversation.status = status;
-
     await conversation.save();
 
     return res.status(200).json({
@@ -218,6 +350,97 @@ const updateConversationStatus = async (req, res) => {
   }
 };
 
+// ASSIGN CONVERSATION TO SUPPORT AGENT
+const assignConversation = async (req, res) => {
+  try {
+    const { conversationId } = req.params;
+    const { assignedTo } = req.body;
+
+    if (!isValidId(conversationId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Conversation ID",
+      });
+    }
+
+    const conversation = await Conversation.findById(conversationId);
+
+    if (!conversation) {
+      return res.status(404).json({
+        success: false,
+        message: "Conversation not found",
+      });
+    }
+
+    const requesterMembership = await checkWorkspaceAccess(
+      conversation.workspaceId,
+      req.user._id
+    );
+
+    if (!requesterMembership) {
+      return res.status(403).json({
+        success: false,
+        message: "You do not have access to this conversation",
+      });
+    }
+
+    if (requesterMembership.role !== "Owner") {
+      return res.status(403).json({
+        success: false,
+        message: "Only workspace owners can assign conversations",
+      });
+    }
+
+    if (assignedTo === null || assignedTo === "") {
+      conversation.assignedTo = null;
+    } else {
+      if (!isValidId(assignedTo)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid Support Agent ID",
+        });
+      }
+
+      const agentMembership = await WorkspaceMember.findOne({
+        workspaceId: conversation.workspaceId,
+        userId: assignedTo,
+        role: "Support Agent",
+        status: "Active",
+      });
+
+      if (!agentMembership) {
+        return res.status(400).json({
+          success: false,
+          message: "Selected user is not an active Support Agent",
+        });
+      }
+
+      conversation.assignedTo = assignedTo;
+    }
+
+    await conversation.save();
+
+    const updatedConversation = await Conversation.findById(
+      conversationId
+    ).populate("assignedTo", "fullName email");
+
+    return res.status(200).json({
+      success: true,
+      message: assignedTo
+        ? "Conversation assigned successfully"
+        : "Conversation unassigned successfully",
+      conversation: updatedConversation,
+    });
+  } catch (error) {
+    console.error("Assign Conversation Error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to assign conversation",
+    });
+  }
+};
+
 // CREATE PUBLIC CUSTOMER CONVERSATION
 const createCustomerConversation = async (req, res) => {
   try {
@@ -225,6 +448,7 @@ const createCustomerConversation = async (req, res) => {
       workspaceId,
       customerName,
       customerEmail,
+      customerPhone,
       message,
     } = req.body;
 
@@ -258,11 +482,23 @@ const createCustomerConversation = async (req, res) => {
     if (
       customerEmail !== undefined &&
       customerEmail !== "" &&
-      !isValidEmail(customerEmail.trim())
+      (typeof customerEmail !== "string" ||
+        !isValidEmail(customerEmail.trim()))
     ) {
       return res.status(400).json({
         success: false,
         message: "Please enter a valid customer email",
+      });
+    }
+
+    if (
+      customerPhone !== undefined &&
+      (typeof customerPhone !== "string" ||
+        customerPhone.trim().length > 20)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Customer phone must not exceed 20 characters",
       });
     }
 
@@ -278,11 +514,17 @@ const createCustomerConversation = async (req, res) => {
         typeof customerEmail === "string"
           ? customerEmail.trim().toLowerCase()
           : "",
-      source: "website",
+      customerPhone:
+        typeof customerPhone === "string"
+          ? customerPhone.trim()
+          : "",
+      source: "chatbot",
       status: "Open",
       lastMessage: cleanMessage,
       lastMessageAt: new Date(),
     });
+
+    await captureChatbotLead(conversation);
 
     const customerMessage = await Message.create({
       conversationId: conversation._id,
@@ -291,8 +533,30 @@ const createCustomerConversation = async (req, res) => {
       message: cleanMessage,
     });
 
+    // Human handoff takes priority over AI usage limits.
+    if (isHumanHandoffRequest(cleanMessage)) {
+      const { systemMessage, aiMessage } = await createHandoff(
+        conversation,
+        workspaceId
+      );
+
+      const aiUsage = await getSafeAIUsageStatus(workspaceId);
+
+      return res.status(201).json({
+        success: true,
+        handoffRequested: true,
+        message: "Human support request created successfully",
+        aiUsage,
+        conversation,
+        customerMessage,
+        systemMessage,
+        aiMessage,
+      });
+    }
+
     let aiReply;
     let sources = [];
+    let isFallback = false;
 
     try {
       const result = await generateChatbotReply(
@@ -303,11 +567,25 @@ const createCustomerConversation = async (req, res) => {
 
       aiReply = result.answer;
       sources = result.sources || [];
+      isFallback = result.fallback === true;
     } catch (error) {
+      if (
+        await handleAIUsageLimitError(
+          res,
+          error,
+          conversation,
+          customerMessage
+        )
+      ) {
+        return;
+      }
+
       console.error("Customer Chat AI Error:", error.message);
 
       aiReply =
         "Sorry, I'm unable to respond right now. Please contact our support team for assistance.";
+
+      isFallback = true;
     }
 
     const aiMessage = await Message.create({
@@ -316,6 +594,7 @@ const createCustomerConversation = async (req, res) => {
       senderType: "ai",
       message: aiReply,
       sources,
+      isFallback,
     });
 
     conversation.lastMessage = aiReply;
@@ -323,9 +602,13 @@ const createCustomerConversation = async (req, res) => {
 
     await conversation.save();
 
+    const aiUsage = await getSafeAIUsageStatus(workspaceId);
+
     return res.status(201).json({
       success: true,
+      handoffRequested: false,
       message: "Customer conversation created successfully",
+      aiUsage,
       conversation,
       customerMessage,
       aiMessage,
@@ -348,7 +631,8 @@ const sendPublicCustomerMessage = async (req, res) => {
     if (!conversationId || !workspaceId || !validateMessage(message)) {
       return res.status(400).json({
         success: false,
-        message: "Conversation ID, workspace ID and a valid message are required",
+        message:
+          "Conversation ID, workspace ID and a valid message are required",
       });
     }
 
@@ -383,7 +667,8 @@ const sendPublicCustomerMessage = async (req, res) => {
     if (["Resolved", "Closed"].includes(conversation.status)) {
       return res.status(400).json({
         success: false,
-        message: "This conversation is closed. Please start a new conversation.",
+        message:
+          "This conversation is closed. Please start a new conversation.",
       });
     }
 
@@ -396,8 +681,30 @@ const sendPublicCustomerMessage = async (req, res) => {
       message: cleanMessage,
     });
 
+    // Human handoff remains available even if the AI limit is reached.
+    if (isHumanHandoffRequest(cleanMessage)) {
+      const { systemMessage, aiMessage } = await createHandoff(
+        conversation,
+        workspaceId
+      );
+
+      const aiUsage = await getSafeAIUsageStatus(workspaceId);
+
+      return res.status(200).json({
+        success: true,
+        handoffRequested: true,
+        message: "Human support request created successfully",
+        aiUsage,
+        conversation,
+        customerMessage,
+        systemMessage,
+        aiMessage,
+      });
+    }
+
     let aiReply;
     let sources = [];
+    let isFallback = false;
 
     try {
       const result = await generateChatbotReply(
@@ -408,11 +715,25 @@ const sendPublicCustomerMessage = async (req, res) => {
 
       aiReply = result.answer;
       sources = result.sources || [];
+      isFallback = result.fallback === true;
     } catch (error) {
+      if (
+        await handleAIUsageLimitError(
+          res,
+          error,
+          conversation,
+          customerMessage
+        )
+      ) {
+        return;
+      }
+
       console.error("Public Chat AI Error:", error.message);
 
       aiReply =
         "Sorry, I'm unable to respond right now. Please contact our support team for assistance.";
+
+      isFallback = true;
     }
 
     const aiMessage = await Message.create({
@@ -421,6 +742,7 @@ const sendPublicCustomerMessage = async (req, res) => {
       senderType: "ai",
       message: aiReply,
       sources,
+      isFallback,
     });
 
     conversation.lastMessage = aiReply;
@@ -428,9 +750,13 @@ const sendPublicCustomerMessage = async (req, res) => {
 
     await conversation.save();
 
+    const aiUsage = await getSafeAIUsageStatus(workspaceId);
+
     return res.status(200).json({
       success: true,
+      handoffRequested: false,
       message: "Message sent successfully",
+      aiUsage,
       conversation,
       customerMessage,
       aiMessage,
@@ -451,4 +777,5 @@ module.exports = {
   updateConversationStatus,
   createCustomerConversation,
   sendPublicCustomerMessage,
+  assignConversation,
 };

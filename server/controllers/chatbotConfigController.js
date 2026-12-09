@@ -3,14 +3,15 @@ const mongoose = require("mongoose");
 
 const ChatbotConfig = require("../models/ChatbotConfig");
 const WorkspaceMember = require("../models/WorkspaceMember");
+const cloudinary = require("../config/cloudinary");
 
 const ALLOWED_POSITIONS = ["bottom-right", "bottom-left"];
 
 const MAX_LENGTHS = {
-  botName: 80,
-  welcomeMessage: 1000,
+  botName: 60,
+  welcomeMessage: 500,
   placeholder: 100,
-  offlineMessage: 1000,
+  offlineMessage: 500,
 };
 
 const isValidId = (id) =>
@@ -26,7 +27,6 @@ const hasWorkspaceAccess = async (workspaceId, userId) => {
   });
 };
 
-// Validate chatbot configuration fields
 const validateConfigUpdates = (updates) => {
   for (const [field, maxLength] of Object.entries(MAX_LENGTHS)) {
     if (updates[field] !== undefined) {
@@ -51,16 +51,65 @@ const validateConfigUpdates = (updates) => {
     }
   }
 
-  if (updates.position !== undefined) {
-    if (!ALLOWED_POSITIONS.includes(updates.position)) {
-      return "Invalid chatbot position";
+  if (updates.avatarUrl !== undefined) {
+    if (
+      typeof updates.avatarUrl !== "string" ||
+      updates.avatarUrl.length > 1000
+    ) {
+      return "Avatar URL must be a valid string of maximum 1000 characters";
+    }
+
+    updates.avatarUrl = updates.avatarUrl.trim();
+
+    if (updates.avatarUrl) {
+      try {
+        const parsedUrl = new URL(updates.avatarUrl);
+
+        if (!["http:", "https:"].includes(parsedUrl.protocol)) {
+          return "Avatar URL must use HTTP or HTTPS";
+        }
+      } catch {
+        return "Please provide a valid avatar URL";
+      }
     }
   }
 
-  if (updates.isEnabled !== undefined) {
-    if (typeof updates.isEnabled !== "boolean") {
-      return "isEnabled must be true or false";
+  if (updates.suggestedQuestions !== undefined) {
+    if (
+      !Array.isArray(updates.suggestedQuestions) ||
+      updates.suggestedQuestions.length > 5
+    ) {
+      return "Maximum 5 suggested questions are allowed";
     }
+
+    if (
+      !updates.suggestedQuestions.every(
+        (question) =>
+          typeof question === "string" &&
+          question.trim().length > 0 &&
+          question.trim().length <= 150
+      )
+    ) {
+      return "Each suggested question must contain 1-150 characters";
+    }
+
+    updates.suggestedQuestions = updates.suggestedQuestions.map(
+      (question) => question.trim()
+    );
+  }
+
+  if (
+    updates.position !== undefined &&
+    !ALLOWED_POSITIONS.includes(updates.position)
+  ) {
+    return "Invalid chatbot position";
+  }
+
+  if (
+    updates.isEnabled !== undefined &&
+    typeof updates.isEnabled !== "boolean"
+  ) {
+    return "isEnabled must be true or false";
   }
 
   return null;
@@ -93,7 +142,10 @@ const getChatbotConfig = async (req, res) => {
     let config = await ChatbotConfig.findOne({ workspaceId });
 
     if (!config) {
-      config = await ChatbotConfig.create({ workspaceId });
+      config = await ChatbotConfig.create({
+        workspaceId,
+        isConfigured: false,
+      });
     }
 
     return res.status(200).json({
@@ -138,6 +190,8 @@ const updateChatbotConfig = async (req, res) => {
       "botName",
       "welcomeMessage",
       "primaryColor",
+      "avatarUrl",
+      "suggestedQuestions",
       "position",
       "isEnabled",
       "placeholder",
@@ -168,6 +222,8 @@ const updateChatbotConfig = async (req, res) => {
       });
     }
 
+    updates.isConfigured = true;
+
     const config = await ChatbotConfig.findOneAndUpdate(
       { workspaceId },
       { $set: updates },
@@ -194,6 +250,138 @@ const updateChatbotConfig = async (req, res) => {
   }
 };
 
+// UPLOAD CHATBOT AVATAR
+const uploadChatbotAvatar = async (req, res) => {
+  try {
+    const { workspaceId } = req.params;
+
+    if (!isValidId(workspaceId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Workspace ID",
+      });
+    }
+
+    const membership = await hasWorkspaceAccess(
+      workspaceId,
+      req.user._id
+    );
+
+    if (!membership) {
+      return res.status(403).json({
+        success: false,
+        message: "You do not have access to this workspace",
+      });
+    }
+
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({
+        success: false,
+        message: "Please select an avatar image",
+      });
+    }
+
+    const allowedMimeTypes = [
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+    ];
+
+    if (!allowedMimeTypes.includes(req.file.mimetype)) {
+      return res.status(400).json({
+        success: false,
+        message: "Only JPG, PNG and WEBP images are allowed",
+      });
+    }
+
+    if (req.file.size > 2 * 1024 * 1024) {
+      return res.status(400).json({
+        success: false,
+        message: "Avatar image must be smaller than 2 MB",
+      });
+    }
+
+    if (
+      !process.env.CLOUDINARY_CLOUD_NAME ||
+      !process.env.CLOUDINARY_API_KEY ||
+      !process.env.CLOUDINARY_API_SECRET
+    ) {
+      return res.status(503).json({
+        success: false,
+        message: "Avatar storage is not configured",
+      });
+    }
+
+    const uploadResult = await new Promise((resolve, reject) => {
+      const stream = cloudinary.uploader.upload_stream(
+        {
+          folder: "vireleo/chatbot-avatars",
+          public_id: workspaceId,
+          overwrite: true,
+          resource_type: "image",
+          transformation: [
+            {
+              width: 400,
+              height: 400,
+              crop: "fill",
+              gravity: "face",
+            },
+          ],
+        },
+        (error, result) => {
+          if (error) {
+            return reject(error);
+          }
+
+          resolve(result);
+        }
+      );
+
+      stream.end(req.file.buffer);
+    });
+
+    if (!uploadResult || !uploadResult.secure_url) {
+      throw new Error("Cloudinary did not return an image URL");
+    }
+
+    const config = await ChatbotConfig.findOneAndUpdate(
+      { workspaceId },
+      {
+        $set: {
+          avatarUrl: uploadResult.secure_url,
+          isConfigured: true,
+        },
+      },
+      {
+        new: true,
+        upsert: true,
+        runValidators: true,
+        setDefaultsOnInsert: true,
+      }
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Chatbot avatar uploaded successfully",
+      avatarUrl: uploadResult.secure_url,
+      config,
+    });
+  }  catch (error) {
+  console.error("Upload Chatbot Avatar Error:", {
+    message: error.message,
+    http_code: error.http_code,
+    name: error.name,
+    cloudinaryError: error.error?.message,
+  });
+
+  return res.status(500).json({
+    success: false,
+    message: error.message || "Failed to upload chatbot avatar",
+  });
+}
+}
+
+
 // GET PUBLIC CHATBOT CONFIGURATION
 const getPublicChatbotConfig = async (req, res) => {
   try {
@@ -206,10 +394,9 @@ const getPublicChatbotConfig = async (req, res) => {
       });
     }
 
-    const config = await ChatbotConfig.findOne({ workspaceId })
-      .select(
-        "workspaceId botName welcomeMessage primaryColor position isEnabled placeholder offlineMessage"
-      );
+    const config = await ChatbotConfig.findOne({ workspaceId }).select(
+      "workspaceId botName welcomeMessage primaryColor avatarUrl suggestedQuestions position isEnabled placeholder offlineMessage"
+    );
 
     if (!config) {
       return res.status(404).json({
@@ -236,4 +423,5 @@ module.exports = {
   getChatbotConfig,
   updateChatbotConfig,
   getPublicChatbotConfig,
+  uploadChatbotAvatar,
 };

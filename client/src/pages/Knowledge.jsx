@@ -13,6 +13,9 @@ import {
   Power,
   CheckCircle2,
   Eye,
+  Upload,
+  Globe,
+  Link2,
 } from "lucide-react";
 import API from "../services/api";
 
@@ -38,8 +41,18 @@ const Knowledge = () => {
 
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
-
   const [form, setForm] = useState(initialForm);
+
+  // File upload state
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [fileTitle, setFileTitle] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const [fileInputKey, setFileInputKey] = useState(0);
+
+  // Website import state
+  const [websiteUrl, setWebsiteUrl] = useState("");
+  const [websiteTitle, setWebsiteTitle] = useState("");
+  const [importing, setImporting] = useState(false);
 
   // Fetch knowledge items
   const fetchKnowledge = async () => {
@@ -171,6 +184,122 @@ const Knowledge = () => {
     }
   };
 
+  // Upload PDF or TXT file
+  const handleFileUpload = async (e) => {
+    e.preventDefault();
+
+    if (!selectedFile) {
+      setError("Please select a PDF or TXT file.");
+      return;
+    }
+
+    const extension = selectedFile.name.split(".").pop().toLowerCase();
+
+    if (!["pdf", "txt"].includes(extension)) {
+      setError("Only PDF and TXT files are supported.");
+      return;
+    }
+
+    if (selectedFile.size > 5 * 1024 * 1024) {
+      setError("File size must not exceed 5 MB.");
+      return;
+    }
+
+    if (!workspaceId) {
+      setError("Workspace not found. Please refresh the page.");
+      return;
+    }
+
+    try {
+      setUploading(true);
+      setError("");
+      setSuccess("");
+
+      const formData = new FormData();
+      formData.append("workspaceId", workspaceId);
+
+      if (fileTitle.trim()) {
+        formData.append("title", fileTitle.trim());
+      }
+
+      formData.append("file", selectedFile);
+
+      const response = await API.post(
+        "/knowledge/upload",
+        formData
+      );
+
+      setSuccess(
+        response.data.message ||
+          "File uploaded successfully. AI knowledge chunks generated."
+      );
+
+      setSelectedFile(null);
+      setFileTitle("");
+      setFileInputKey((prev) => prev + 1);
+
+      await fetchKnowledge();
+    } catch (err) {
+  console.error("UPLOAD ERROR:", err);
+  console.error("STATUS:", err.response?.status);
+  console.error("RESPONSE:", err.response?.data);
+
+  alert(
+    err.response?.data?.message ||
+    "Unable to upload file. Please try again."
+  );
+} finally {
+      setUploading(false);
+    }
+  };
+
+  // Import website URL
+  const handleWebsiteImport = async (e) => {
+    e.preventDefault();
+
+    if (!websiteUrl.trim()) {
+      setError("Please enter a website URL.");
+      return;
+    }
+
+    try {
+      setImporting(true);
+      setError("");
+      setSuccess("");
+
+      const payload = {
+        workspaceId,
+        websiteUrl: websiteUrl.trim(),
+      };
+
+      if (websiteTitle.trim()) {
+        payload.title = websiteTitle.trim();
+      }
+
+      const response = await API.post(
+        "/knowledge/import-website",
+        payload
+      );
+
+      setSuccess(
+        response.data.message ||
+          "Website imported successfully. AI knowledge chunks generated."
+      );
+
+      setWebsiteUrl("");
+      setWebsiteTitle("");
+
+      await fetchKnowledge();
+    } catch (err) {
+      setError(
+        err.response?.data?.message ||
+          "Unable to import website. Please check the URL."
+      );
+    } finally {
+      setImporting(false);
+    }
+  };
+
   // Delete knowledge
   const handleDelete = async (id) => {
     const confirmed = window.confirm(
@@ -224,8 +353,8 @@ const Knowledge = () => {
 
       setSuccess(
         nextStatus
-          ? "Knowledge activated. AI chunks generated successfully."
-          : "Knowledge deactivated. Associated AI chunks removed."
+          ? "Knowledge activated successfully."
+          : "Knowledge deactivated successfully."
       );
     } catch (err) {
       setError(
@@ -313,16 +442,203 @@ const Knowledge = () => {
       {error && (
         <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
           <AlertCircle size={18} className="mt-0.5 shrink-0" />
-          {error}
+          <span>{error}</span>
+          <button
+            onClick={() => setError("")}
+            className="ml-auto"
+            aria-label="Dismiss error"
+          >
+            <X size={16} />
+          </button>
         </div>
       )}
 
       {success && (
         <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-700">
           <CheckCircle2 size={18} className="mt-0.5 shrink-0" />
-          {success}
+          <span>{success}</span>
+          <button
+            onClick={() => setSuccess("")}
+            className="ml-auto"
+            aria-label="Dismiss success"
+          >
+            <X size={16} />
+          </button>
         </div>
       )}
+
+      {/* Import tools */}
+      <div className="grid gap-5 lg:grid-cols-2">
+        {/* PDF / TXT Upload */}
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-violet-100 text-violet-700">
+              <Upload size={21} />
+            </div>
+            <div>
+              <h2 className="font-bold text-slate-900">
+                Upload Documents
+              </h2>
+              <p className="text-xs text-slate-500">
+                Add PDF or TXT files to your AI knowledge base.
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleFileUpload} className="mt-5 space-y-3">
+            <div>
+              <label className="mb-2 block text-sm font-semibold text-slate-700">
+                Document Title
+                <span className="font-normal text-slate-400"> (optional)</span>
+              </label>
+              <input
+                type="text"
+                value={fileTitle}
+                onChange={(e) => setFileTitle(e.target.value)}
+                maxLength={200}
+                placeholder="e.g. Company Refund Policy"
+                className="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-violet-400 focus:ring-2 focus:ring-violet-100"
+              />
+            </div>
+
+            <div>
+              <label className="mb-2 block text-sm font-semibold text-slate-700">
+                Select Document
+              </label>
+            <input
+  key={fileInputKey}
+  id="knowledge-file"
+  name="file"
+  type="file"
+  accept=".pdf,.txt,application/pdf,text/plain"
+  onChange={(e) => {
+    const file = e.target.files?.[0] || null;
+
+    setSelectedFile(file);
+    setError("");
+    setSuccess("");
+
+    console.log("Selected file:", file);
+    console.log("File name:", file?.name);
+    console.log("File type:", file?.type);
+  }}
+  className="block w-full cursor-pointer rounded-xl border border-slate-200 bg-slate-50 text-sm text-slate-600 file:mr-4 file:border-0 file:bg-violet-50 file:px-4 file:py-3 file:font-semibold file:text-violet-700 hover:file:bg-violet-100"
+/>
+              <p className="mt-2 text-xs text-slate-400">
+                PDF or TXT · Maximum file size 5 MB
+              </p>
+            </div>
+
+            {selectedFile && (
+              <div className="flex items-center gap-2 rounded-lg bg-violet-50 p-3 text-xs text-violet-700">
+                <FileText size={16} />
+                <span className="min-w-0 flex-1 truncate">
+                  {selectedFile.name}
+                </span>
+                <span>
+                  {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB
+                </span>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={uploading || !selectedFile}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-violet-600 px-4 py-3 text-sm font-semibold text-white hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {uploading ? (
+                <>
+                  <RefreshCw size={16} className="animate-spin" />
+                  Uploading and Processing...
+                </>
+              ) : (
+                <>
+                  <Upload size={16} />
+                  Upload Document
+                </>
+              )}
+            </button>
+          </form>
+        </div>
+
+        {/* Website Import */}
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-100 text-blue-700">
+              <Globe size={21} />
+            </div>
+            <div>
+              <h2 className="font-bold text-slate-900">
+                Import Website
+              </h2>
+              <p className="text-xs text-slate-500">
+                Extract public webpage content for your AI assistant.
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleWebsiteImport} className="mt-5 space-y-3">
+            <div>
+              <label className="mb-2 block text-sm font-semibold text-slate-700">
+                Website URL
+              </label>
+              <div className="relative">
+                <Link2
+                  size={17}
+                  className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                />
+                <input
+                  type="url"
+                  value={websiteUrl}
+                  onChange={(e) => setWebsiteUrl(e.target.value)}
+                  required
+                  placeholder="https://example.com"
+                  className="w-full rounded-xl border border-slate-200 py-3 pl-10 pr-4 text-sm outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-2 block text-sm font-semibold text-slate-700">
+                Knowledge Title
+                <span className="font-normal text-slate-400"> (optional)</span>
+              </label>
+              <input
+                type="text"
+                value={websiteTitle}
+                onChange={(e) => setWebsiteTitle(e.target.value)}
+                maxLength={200}
+                placeholder="e.g. Company Website Information"
+                className="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+              />
+            </div>
+
+            <div className="rounded-lg bg-blue-50 p-3 text-xs leading-relaxed text-blue-700">
+              <Globe size={15} className="mr-1 inline" />
+              Only public HTTP/HTTPS webpages are supported. The page text
+              will be extracted and converted into AI knowledge chunks.
+            </div>
+
+            <button
+              type="submit"
+              disabled={importing || !websiteUrl.trim()}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {importing ? (
+                <>
+                  <RefreshCw size={16} className="animate-spin" />
+                  Importing Website...
+                </>
+              ) : (
+                <>
+                  <Globe size={16} />
+                  Import Website
+                </>
+              )}
+            </button>
+          </form>
+        </div>
+      </div>
 
       {/* Statistics */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -426,7 +742,7 @@ const Knowledge = () => {
               No knowledge items found
             </h3>
             <p className="mt-1 text-sm text-slate-500">
-              Add your first FAQ or article to get started.
+              Add your first FAQ, upload a document, or import a website.
             </p>
           </div>
         ) : (
@@ -552,7 +868,6 @@ const Knowledge = () => {
                 <label className="mb-2 block text-sm font-semibold text-slate-700">
                   Title
                 </label>
-
                 <input
                   name="title"
                   value={form.title}
@@ -568,13 +883,12 @@ const Knowledge = () => {
                 <label className="mb-2 block text-sm font-semibold text-slate-700">
                   Content
                 </label>
-
                 <textarea
                   name="content"
                   value={form.content}
                   onChange={handleChange}
                   required
-                  maxLength={50000}
+                  maxLength={100000}
                   rows={6}
                   placeholder="Write the answer or information here..."
                   className="w-full resize-y rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-violet-400 focus:ring-2 focus:ring-violet-100"
@@ -585,7 +899,6 @@ const Knowledge = () => {
                 <label className="mb-2 block text-sm font-semibold text-slate-700">
                   Content Type
                 </label>
-
                 <select
                   name="sourceType"
                   value={form.sourceType}
