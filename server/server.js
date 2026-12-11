@@ -168,7 +168,7 @@ app.get("/embed.js", (req, res) => {
   }
 })();
 `;
-
+res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
   res.setHeader("Content-Type", "application/javascript; charset=utf-8");
   res.setHeader("Cache-Control", "no-cache");
   res.status(200).send(embedScript);
