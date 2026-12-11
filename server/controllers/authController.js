@@ -1,3 +1,4 @@
+
 const User = require("../models/User");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
@@ -15,6 +16,8 @@ const generateToken = (userId) => {
 
 // REGISTER
 const registerUser = async (req, res) => {
+  let user;
+
   try {
     const { fullName, email, password } = req.body;
 
@@ -63,12 +66,16 @@ const registerUser = async (req, res) => {
       });
     }
 
+    console.log("REGISTER: Checking existing user:", cleanEmail);
+
     const existingUser = await User.findOne({ email: cleanEmail });
 
     if (existingUser) {
       return res.status(409).json({
         success: false,
-        message: "Email already registered",
+        message: existingUser.isEmailVerified
+          ? "Email already registered"
+          : "Account already exists but email is not verified. Please contact support for verification.",
       });
     }
 
@@ -80,7 +87,7 @@ const registerUser = async (req, res) => {
       .update(verificationToken)
       .digest("hex");
 
-    const user = await User.create({
+    user = await User.create({
       fullName: cleanName,
       email: cleanEmail,
       password,
@@ -89,26 +96,43 @@ const registerUser = async (req, res) => {
       emailVerificationExpires: new Date(Date.now() + 30 * 60 * 1000),
     });
 
-// Send verification email without blocking registration response
-sendVerificationEmail(
-  user.email,
-  verificationToken,
-  user.fullName
-).catch((emailError) => {
-  console.error(
-    "Registration email delivery failed:",
-    emailError.message
-  );
-});
+    console.log("REGISTER: User created:", user.email);
+    console.log("REGISTER: Sending verification email...");
 
+    // Wait until email sending completes
+    await sendVerificationEmail(
+      user.email,
+      verificationToken,
+      user.fullName
+    );
+
+    console.log("REGISTER: Verification email delivered to SMTP");
 
     return res.status(201).json({
       success: true,
-      message: "Account created. Please verify your email to continue.",
+      message: "Account created. Please check your inbox and verify your email.",
       email: user.email,
       requiresEmailVerification: true,
     });
+
   } catch (error) {
+    console.error("REGISTER ERROR CODE:", error.code || "UNKNOWN");
+    console.error("REGISTER ERROR MESSAGE:", error.message);
+
+    // If email sending fails, keep the account for retry/recovery.
+    if (user && !user.isEmailVerified) {
+      console.error(
+        "REGISTER: Account remains unverified. Email:",
+        user.email
+      );
+
+      return res.status(503).json({
+        success: false,
+        requiresEmailVerification: true,
+        message: "Your account was created, but the verification email could not be sent. Please try again later.",
+      });
+    }
+
     if (error.code === 11000) {
       return res.status(409).json({
         success: false,
@@ -116,11 +140,9 @@ sendVerificationEmail(
       });
     }
 
-    console.error("Registration Error:", error.message);
-
     return res.status(500).json({
       success: false,
-      message: "Registration failed",
+      message: "Registration failed. Please try again.",
     });
   }
 };
@@ -180,6 +202,7 @@ const loginUser = async (req, res) => {
         email: user.email,
       },
     });
+
   } catch (error) {
     console.error("Login Error:", error.message);
 
@@ -229,6 +252,7 @@ const verifyEmail = async (req, res) => {
       success: true,
       message: "Email verified successfully. You can now log in.",
     });
+
   } catch (error) {
     console.error("Email Verification Error:", error.message);
 
