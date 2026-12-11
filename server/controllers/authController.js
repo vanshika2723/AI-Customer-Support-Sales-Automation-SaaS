@@ -89,23 +89,18 @@ const registerUser = async (req, res) => {
       emailVerificationExpires: new Date(Date.now() + 30 * 60 * 1000),
     });
 
-    // Send verification email
-    try {
-      await sendVerificationEmail(
-        user.email,
-        verificationToken,
-        user.fullName
-      );
-    } catch (emailError) {
-      console.error("Registration email delivery failed:", emailError.message);
+// Send verification email without blocking registration response
+sendVerificationEmail(
+  user.email,
+  verificationToken,
+  user.fullName
+).catch((emailError) => {
+  console.error(
+    "Registration email delivery failed:",
+    emailError.message
+  );
+});
 
-      return res.status(503).json({
-        success: false,
-        accountCreated: true,
-        message:
-          "Your account was created, but the verification email could not be sent. Please try again later.",
-      });
-    }
 
     return res.status(201).json({
       success: true,
