@@ -7,6 +7,7 @@ const helmet = require("helmet");
 
 const connectDB = require("./config/db");
 
+// ROUTES
 const authRoutes = require("./routes/authRoutes");
 const userRoutes = require("./routes/userRoutes");
 const workspaceRoutes = require("./routes/workspaceRoutes");
@@ -19,12 +20,16 @@ const leadRoutes = require("./routes/leadRoutes");
 const analyticsRoutes = require("./routes/analyticsRoutes");
 const chatbotConfigRoutes = require("./routes/chatbotConfigRoutes");
 
+// ERROR MIDDLEWARE
 const {
   notFound,
   errorHandler,
 } = require("./middleware/errorMiddleware");
 
 const app = express();
+
+// TRUST PROXY (Render)
+app.set("trust proxy", 1);
 
 // SECURITY HEADERS
 app.use(
@@ -34,10 +39,14 @@ app.use(
   })
 );
 
-// CORS
+// CORS CONFIGURATION
 const allowedOrigins = [
-  process.env.CLIENT_URL || "http://localhost:5173",
-];
+  "http://localhost:5173",
+  "https://ai-customer-support-sales-automatio.vercel.app",
+  process.env.CLIENT_URL,
+]
+  .filter(Boolean)
+  .map((url) => url.trim().replace(/\/$/, ""));
 
 app.use(
   cors({
@@ -46,21 +55,50 @@ app.use(
         return callback(null, true);
       }
 
-      if (allowedOrigins.includes(origin)) {
+      const normalizedOrigin = origin.replace(/\/$/, "");
+
+      if (allowedOrigins.includes(normalizedOrigin)) {
         return callback(null, true);
       }
+
+      console.error("Blocked CORS origin:", origin);
 
       return callback(new Error("Not allowed by CORS"));
     },
     credentials: true,
-    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization"],
+    methods: [
+      "GET",
+      "POST",
+      "PUT",
+      "PATCH",
+      "DELETE",
+      "OPTIONS",
+    ],
+    allowedHeaders: [
+      "Content-Type",
+      "Authorization",
+    ],
+    optionsSuccessStatus: 204,
   })
 );
 
 // BODY PARSING
 app.use(express.json({ limit: "1mb" }));
-app.use(express.urlencoded({ extended: true, limit: "1mb" }));
+
+app.use(
+  express.urlencoded({
+    extended: true,
+    limit: "1mb",
+  })
+);
+
+// ROOT HEALTH CHECK
+app.get("/", (req, res) => {
+  res.status(200).json({
+    success: true,
+    message: "VIRELEO Assist API is running!",
+  });
+});
 
 // PUBLIC CHATBOT EMBED SCRIPT
 app.get("/embed.js", (req, res) => {
@@ -91,19 +129,23 @@ app.get("/embed.js", (req, res) => {
   }
 
   const positionValue = script.getAttribute("data-position");
+
   const position = positionValue === "bottom-left"
     ? "bottom-left"
     : "bottom-right";
 
   const iframe = document.createElement("iframe");
+
   const clientUrl = ${safeClientUrl};
 
   const embedUrl = new URL("/embed", clientUrl);
+
   embedUrl.searchParams.set("workspaceId", workspaceId);
 
   iframe.id = "vireleo-assist-frame";
   iframe.src = embedUrl.toString();
   iframe.title = "VIRELEO Assist Customer Support Chat";
+
   iframe.setAttribute("allow", "clipboard-write");
   iframe.setAttribute("loading", "lazy");
 
@@ -152,6 +194,7 @@ app.get("/embed.js", (req, res) => {
 
   if (!document.getElementById("vireleo-assist-mobile-style")) {
     const style = document.createElement("style");
+
     style.id = "vireleo-assist-mobile-style";
 
     style.textContent = \`
@@ -169,33 +212,40 @@ app.get("/embed.js", (req, res) => {
 })();
 `;
 
-  res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+  res.setHeader(
+    "Content-Type",
+    "application/javascript; charset=utf-8"
+  );
+
   res.setHeader("Cache-Control", "no-cache");
-  res.status(200).send(embedScript);
+
+  return res.status(200).send(embedScript);
 });
 
 // API ROUTES
 app.use("/api/auth", authRoutes);
+
 app.use("/api/users", userRoutes);
+
 app.use("/api/workspaces", workspaceRoutes);
+
 app.use("/api/workspace-members", workspaceMemberRoutes);
+
 app.use("/api/knowledge", knowledgeRoutes);
+
 app.use("/api/knowledge-chunks", knowledgeChunkRoutes);
+
 app.use("/api/chatbot", chatbotRoutes);
+
 app.use("/api/conversations", conversationRoutes);
+
 app.use("/api/leads", leadRoutes);
+
 app.use("/api/analytics", analyticsRoutes);
+
 app.use("/api/chatbot-config", chatbotConfigRoutes);
 
-// HEALTH CHECK
-app.get("/", (req, res) => {
-  res.status(200).json({
-    success: true,
-    message: "VIRELEO Assist API is running!",
-  });
-});
-
-// 404 NOT FOUND MIDDLEWARE
+// 404 NOT FOUND
 app.use(notFound);
 
 // CENTRALIZED ERROR HANDLER
@@ -208,11 +258,22 @@ const startServer = async () => {
 
     const PORT = process.env.PORT || 5000;
 
-    app.listen(PORT, () => {
-      console.log(`Server running on port ${PORT}`);
+    const server = app.listen(PORT, "0.0.0.0", () => {
+      console.log("----------------------------------");
+      console.log("VIRELEO Assist Backend Started");
+      console.log(`Port: ${PORT}`);
+      console.log("MongoDB: Connected");
+      console.log("Allowed Origins:", allowedOrigins);
+      console.log("----------------------------------");
     });
+
+    server.on("error", (error) => {
+      console.error("HTTP Server Error:", error);
+    });
+
   } catch (error) {
-    console.error("Server startup failed:", error.message);
+    console.error("Server startup failed:", error);
+
     process.exit(1);
   }
 };
