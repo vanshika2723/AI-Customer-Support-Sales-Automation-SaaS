@@ -1,65 +1,49 @@
-
 const nodemailer = require("nodemailer");
 
-let transporter;
-
-const getTransporter = () => {
-  if (!transporter) {
-    if (!process.env.EMAIL_USER || !process.env.EMAIL_APP_PASSWORD) {
-      throw new Error("Email credentials missing in environment variables");
-    }
-
-    transporter = nodemailer.createTransport({
-      service: "gmail",
-      pool: true,
-      maxConnections: 3,
-      maxMessages: 100,
-      auth: {
-        user: process.env.EMAIL_USER,
-        pass: process.env.EMAIL_APP_PASSWORD,
-      },
-      connectionTimeout: 15000,
-      greetingTimeout: 15000,
-      socketTimeout: 20000,
-    });
-  }
-
-  return transporter;
-};
+const transporter = nodemailer.createTransport({
+  service: "gmail",
+  auth: {
+    user: process.env.EMAIL_USER,
+    pass: process.env.EMAIL_APP_PASSWORD,
+  },
+  connectionTimeout: 15000,
+  greetingTimeout: 15000,
+  socketTimeout: 20000,
+});
 
 const sendVerificationEmail = async (email, token, fullName) => {
-  const mailer = getTransporter();
+  try {
+    console.log("SMTP: Starting verification email...");
 
-  const clientUrl = process.env.CLIENT_URL;
+    await transporter.verify();
+    console.log("SMTP: Connection verified successfully");
 
-  if (!clientUrl) {
-    throw new Error("CLIENT_URL is missing");
+    const verificationUrl =
+      `${process.env.CLIENT_URL}/verify-email?token=${encodeURIComponent(token)}`;
+
+    const info = await transporter.sendMail({
+      from: `"VIRELEO Assist" <${process.env.EMAIL_USER}>`,
+      to: email,
+      subject: "Verify your VIRELEO Assist account",
+      html: `
+        <h2>Welcome ${fullName}!</h2>
+        <p>Verify your VIRELEO Assist account:</p>
+        <a href="${verificationUrl}">Verify Email</a>
+        <p>Link expires in 30 minutes.</p>
+      `,
+    });
+
+    console.log("SMTP: Email sent:", info.messageId);
+    console.log("SMTP: Accepted:", info.accepted);
+    console.log("SMTP: Rejected:", info.rejected);
+
+    return info;
+  } catch (error) {
+    console.error("SMTP ERROR CODE:", error.code);
+    console.error("SMTP ERROR RESPONSE:", error.response);
+    console.error("SMTP ERROR MESSAGE:", error.message);
+    throw error;
   }
-
-  const verificationUrl =
-    `${clientUrl.replace(/\/$/, "")}/verify-email?token=${encodeURIComponent(token)}`;
-
-  const info = await mailer.sendMail({
-    from: `"VIRELEO Assist" <${process.env.EMAIL_USER}>`,
-    to: email,
-    subject: "Verify your VIRELEO Assist account",
-    html: `
-      <div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;padding:30px;color:#123047;">
-        <h2>Welcome to VIRELEO Assist, ${fullName}!</h2>
-        <p>Thank you for creating your account.</p>
-        <p>Please verify your email address:</p>
-        <a href="${verificationUrl}"
-          style="display:inline-block;padding:13px 24px;background:#087E8B;color:white;text-decoration:none;border-radius:6px;">
-          Verify Email Address
-        </a>
-        <p>This verification link expires in 30 minutes.</p>
-      </div>
-    `,
-  });
-
-  console.log("Verification email sent:", info.messageId);
-
-  return info;
 };
 
 module.exports = { sendVerificationEmail };
