@@ -1,4 +1,3 @@
-
 const User = require("../models/User");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
@@ -90,37 +89,30 @@ const registerUser = async (req, res) => {
       emailVerificationExpires: new Date(Date.now() + 30 * 60 * 1000),
     });
 
+    // Send verification email
+    try {
+      await sendVerificationEmail(
+        user.email,
+        verificationToken,
+        user.fullName
+      );
+    } catch (emailError) {
+      console.error("Registration email delivery failed:", emailError.message);
 
-    // Respond immediately after account creation.
-    res.status(201).json({
+      return res.status(503).json({
+        success: false,
+        accountCreated: true,
+        message:
+          "Your account was created, but the verification email could not be sent. Please try again later.",
+      });
+    }
+
+    return res.status(201).json({
       success: true,
-      message: "Account created. Verification email is being sent.",
+      message: "Account created. Please verify your email to continue.",
       email: user.email,
       requiresEmailVerification: true,
     });
-
-    // Send verification email in the background.
-    res.on("finish", () => {
-      setImmediate(async () => {
-        try {
-          await sendVerificationEmail(
-            user.email,
-            verificationToken,
-            user.fullName
-          );
-
-          console.log("Background verification email sent:", user.email);
-        } catch (emailError) {
-          console.error(
-            "Background verification email failed:",
-            emailError.message
-          );
-        }
-      });
-    });
-
-    return;
-
   } catch (error) {
     if (error.code === 11000) {
       return res.status(409).json({
